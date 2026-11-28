@@ -14,6 +14,6 @@ def test_missing_real_schema_fails_with_the_fix_in_the_message(monkeypatch):
         with pytest.raises(pytest.fail.Exception) as exc:
             sb.make_db()
         assert str(absent) in str(exc.value)
-        assert "git submodule update --init" in str(exc.value)
+        assert "KW_REPO" in str(exc.value)
     finally:
         sb.cleanup()

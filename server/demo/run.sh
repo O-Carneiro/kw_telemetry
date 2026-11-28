@@ -2,7 +2,8 @@
 # End-to-end demo: real kw + real kw_tele -> real collector -> real sink -> retrieval API.
 # The usage data is MOCK (seeded, back-dated); see demo/README.md.
 # usage: demo/run.sh [-n INSTALLS] [--skip-retrieval] [--keep]
-# env:   SINK_PORT, COLLECTOR_PORT (default: first free port at or above 18000 / 14318), SEED (42)
+# env:   SINK_PORT, COLLECTOR_PORT (default: first free port at or above 18000 / 14318), SEED (42),
+#        KW_REPO (kworkflow checkout on branch telemetry; default: ../../kworkflow from server/)
 # shellcheck disable=SC2016  # bash -c bodies are meant to expand their own $1
 set -uo pipefail
 
@@ -35,9 +36,14 @@ done
 docker compose version > /dev/null 2>&1 || {
   echo "missing: docker compose" >&2; exit 2
 }
-[ -x "$SHOW/../kworkflow/kw" ] || {
-  echo "kworkflow submodule missing: git submodule update --init" >&2; exit 2
+KW_REPO="${KW_REPO:-$SHOW/../../kworkflow}"
+[ -x "$KW_REPO/kw" ] || {
+  echo "kworkflow not found at $KW_REPO (default: ../kworkflow next to this repo):" \
+    "set KW_REPO to a kworkflow checkout on branch telemetry" >&2
+  exit 2
 }
+# install.sh symlinks $KW_REPO/kw from other directories, so a relative path would dangle.
+KW_REPO="$(cd "$KW_REPO" && pwd)"
 
 free_port()
 {
@@ -63,7 +69,7 @@ COLLECTOR_PORT="${COLLECTOR_PORT:-$(free_port 14318)}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/kwdemo.XXXXXX")"
 DB="$WORK/data/telemetry.db"
 SINK="http://127.0.0.1:$SINK_PORT"
-export SHOW WORK COLLECTOR_PORT SEED="${SEED:-42}"
+export SHOW KW_REPO WORK COLLECTOR_PORT SEED="${SEED:-42}"
 
 # The sink must write as the invoking user so the host can read and remove data/.
 dc()

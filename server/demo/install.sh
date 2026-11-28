@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # One simulated kw user with an isolated HOME, real kw (repo mode) and real kw_tele on PATH.
-# usage: install.sh <idx> <N>   env: SHOW, WORK, COLLECTOR_PORT, SEED
+# usage: install.sh <idx> <N>   env: SHOW, KW_REPO, WORK, COLLECTOR_PORT, SEED
 set -uo pipefail
 i="$1"
 n="$2"
-kwrepo="$SHOW/../kworkflow"
+kwrepo="$KW_REPO"
 H="$WORK/homes/h$(printf %02d "$i")"
 rm -rf "$H"
 mkdir -p "$H/bin" "$H/.config/kw" "$H/.local/share/kw" "$H/.local/state/kw" "$H/stub"

@@ -1,6 +1,8 @@
 # Demo: collect, store, retrieve
 
-One command, from a fresh clone (with the `kworkflow` submodule checked out):
+One command, from a fresh clone. The demo runs the real kw from a kworkflow checkout on branch `telemetry`,
+found at `KW_REPO` (default `../../kworkflow` relative to `server/`, the sibling of `kw_telemetry` in
+`tcc-public`). In a standalone clone, set `KW_REPO=/path/to/kworkflow`.
 
 ```sh
 demo/run.sh                    # about 45 s, 30 installs

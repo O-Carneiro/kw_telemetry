@@ -15,7 +15,7 @@ def make_db(path, with_sent_at=True):
     if not KWDB_SQL.exists():
         pytest.fail(
             f"real kw schema not found: {KWDB_SQL}; "
-            "run `git submodule update --init kworkflow` from the tcc-public repo root"
+            "set KW_REPO to a kworkflow checkout on branch telemetry (default: ../kworkflow next to this repo)"
         )
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with contextlib.closing(connect(path)) as conn:

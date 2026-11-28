@@ -1,5 +1,6 @@
 """A made-up data source plugs in from kw_tele to retrieval with no sink change."""
 import contextlib
+import os
 import sqlite3
 import sys
 from collections import defaultdict
@@ -10,7 +11,9 @@ import pytest
 from conftest import post_json
 
 ROOT = Path(__file__).resolve().parents[3]
-KWDB_SQL = ROOT / "kworkflow" / "database" / "kwdb.sql"
+# kworkflow is a sibling of this repo, not inside it; KW_REPO overrides the location.
+KW_REPO = Path(os.environ.get("KW_REPO") or ROOT.parent / "kworkflow")
+KWDB_SQL = KW_REPO / "database" / "kwdb.sql"
 sys.path.insert(0, str(ROOT / "client" / "kw_tele" / "src"))
 
 from kw_tele import payload as kw_payload, reflect  # noqa: E402
@@ -24,8 +27,8 @@ DISTROS = ["debian", "arch"]
 
 def make_hw_db(path):
     if not KWDB_SQL.exists():
-        pytest.fail("real kwdb.sql not available: %s (run `git submodule update --init kworkflow`)"
-                    % KWDB_SQL)
+        pytest.fail("real kwdb.sql not available: %s (set KW_REPO to a kworkflow checkout "
+                    "on branch telemetry; default: ../kworkflow next to this repo)" % KWDB_SQL)
     with contextlib.closing(sqlite3.connect(str(path))) as conn:
         conn.executescript(KWDB_SQL.read_text())
         conn.execute(
