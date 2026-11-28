@@ -1,4 +1,3 @@
-client/fake_kw_home/
 data/*.db
 data/*.db-shm
 data/*.db-wal

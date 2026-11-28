@@ -6,7 +6,7 @@ ROOT = TESTS_DIR.parent
 SRC = ROOT / "src"
 # The real schema, owned by kw; a missing copy must fail tests, not skip them.
 # kworkflow is a sibling of this repo, not inside it; KW_REPO overrides the location.
-KW_REPO = Path(os.environ.get("KW_REPO") or ROOT.parents[1].parent / "kworkflow")
+KW_REPO = Path(os.environ.get("KW_REPO") or ROOT.parents[1] / "kworkflow")
 KWDB_SQL = KW_REPO / "database" / "kwdb.sql"
 
 NOW = 1_800_000_000

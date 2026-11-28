@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[3]
 # kworkflow is a sibling of this repo, not inside it; KW_REPO overrides the location.
 KW_REPO = Path(os.environ.get("KW_REPO") or ROOT.parent / "kworkflow")
 KWDB_SQL = KW_REPO / "database" / "kwdb.sql"
-sys.path.insert(0, str(ROOT / "client" / "kw_tele" / "src"))
+sys.path.insert(0, str(ROOT / "kw_tele" / "src"))
 
 from kw_tele import payload as kw_payload, reflect  # noqa: E402
 

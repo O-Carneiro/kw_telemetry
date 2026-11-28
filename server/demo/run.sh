@@ -189,7 +189,7 @@ wait_ready() { # sink /healthz up and the collector forwards an empty OTLP logs 
 wait_ready || ready_fail "stack not ready after 90 s (sink $SINK, collector port $COLLECTOR_PORT)"
 
 stage "2. build kw_tele, create $N isolated installs (MOCK history + real kw build/pomodoro)"
-bash "$SHOW/../client/kw_tele/build.sh" "$WORK/bin/kw_tele" || die "kw_tele build failed"
+bash "$SHOW/../kw_tele/build.sh" "$WORK/bin/kw_tele" || die "kw_tele build failed"
 seq 0 $((N - 1)) | xargs -P 8 -I{} "$SHOW/demo/install.sh" {} "$N"
 echo "  installs: $(homes | wc -l)"
 

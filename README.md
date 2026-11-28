@@ -11,7 +11,7 @@ kw --spawns--> kw_tele --OTLP/JSON over HTTP--> collector --> sink (SQLite)
 
 | path | what |
 |---|---|
-| `client/kw_tele/` | `kw_tele`, the uploader kw starts: reads kw's local database and sends the consented records ([README](client/kw_tele/README.md)) |
+| `kw_tele/` | `kw_tele`, the uploader kw starts: reads kw's local database and sends the consented records ([README](kw_tele/README.md)) |
 | `server/` | OpenTelemetry Collector config, the FastAPI sink, the end-to-end demo ([README](server/README.md), [demo](server/demo/README.md)) |
 
 The kw tests and the demo need a kw checkout on the `telemetry` branch next to this one:
@@ -27,7 +27,7 @@ From the kw checkout, `setup.sh` installs kw and `kw_tele`, building it from thi
 
 ```sh
 cd kworkflow
-KW_TELE_PATH=../kw_telemetry/client/kw_tele ./setup.sh -i
+KW_TELE_PATH=../kw_telemetry/kw_tele ./setup.sh -i
 ```
 
 Without `KW_TELE_PATH`, `setup.sh` downloads the `kw_tele` file from this repository's latest release.
@@ -49,7 +49,7 @@ dependencies, including shunit2 (see kw's `documentation/content/tests.rst`):
 kw_tele and the sink, from this repository:
 
 ```sh
-( cd client/kw_tele && python3 -m venv .venv &&
+( cd kw_tele && python3 -m venv .venv &&
     .venv/bin/pip install -r requirements-dev.txt &&
     .venv/bin/python -m pytest -q -m "not slow" )
 
@@ -64,3 +64,8 @@ finds kw through `KW_REPO`, by default `../kworkflow` next to this repository (a
 where both are submodules side by side); otherwise run `KW_REPO=<kw checkout> server/demo/run.sh`.
 
 This is the code of a capstone project (MAC0499, IME-USP).
+
+## License
+
+GPL-2.0-or-later, like kworkflow: you can redistribute and modify it under the terms of the GNU General
+Public License, version 2 or (at your option) any later version. The full text is in [LICENSE](LICENSE).

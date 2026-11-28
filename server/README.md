@@ -1,7 +1,7 @@
 # kw telemetry: collector and sink
 
 The server side of kw's opt-in usage telemetry: an OpenTelemetry collector in front of a small
-FastAPI sink that stores records in SQLite. The client is `kw_tele` (`../client/kw_tele`), invoked by kw.
+FastAPI sink that stores records in SQLite. The client is `kw_tele` (`../kw_tele`), invoked by kw.
 
 ```
 kw_tele --OTLP/JSON over HTTP--> collector :4318 --OTLP/JSON--> sink :8000 --> data/telemetry.db
@@ -82,8 +82,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requiremen
 .venv/bin/python -m pytest -q
 ```
 
-Client tests: `../client/kw_tele/README.md`. The folder `analysis/` holds a separate mock-data plot demo
-(`analysis/README.md`).
+Client tests: `../kw_tele/README.md`.
 
 ## Layout
 
@@ -92,8 +91,5 @@ Client tests: `../client/kw_tele/README.md`. The folder `analysis/` holds a sepa
 | `collector/` | collector config (no filter) |
 | `sink/` | FastAPI app, Dockerfile, tests |
 | `demo/` | end-to-end demo script and mock data |
-| `analysis/` | mock-data plots |
 | `docker-compose.yml` | collector + sink |
 | `data/` | `telemetry.db` (bind mount, git-ignored) |
-
-The real client is `../client/kw_tele`.
