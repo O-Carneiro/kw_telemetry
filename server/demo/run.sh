@@ -389,12 +389,13 @@ else
   attrs="$(cat "$Q/attributes_build_modules.json" 2> /dev/null)"
   check "build_modules attributes show kw.build_modules.module_names (no filter exists; kw_tele sends it unless the user excludes it)" \
     bash -c 'grep -q "kw.build_modules.module_names" <<<"$1"' _ "$attrs"
-  # name, then the /analysis/query parameters (no spaces inside a value)
+  # name, then the /analysis/query parameters (no spaces inside a value).
+  # deploy and modules_deploy also write build_modules rows (as real kw); the module queries keep builds only (D57).
   QUERIES=(
     "executed_command_week schema=executed by=kw.executed.command_label measure=kw.executed.elapsed_time_in_secs bucket=week"
-    "build_modules_count schema=build_modules by=kw.build_modules.module_count"
+    "build_modules_count schema=build_modules join=executed by=kw.build_modules.module_count where=kw.executed.command_label:build"
     "timebox_tag_week schema=timebox by=kw.timebox.tag bucket=week"
-    "build_modules_by_status schema=build_modules join=executed by=kw.executed.status measure=kw.build_modules.module_count"
+    "build_modules_by_status schema=build_modules join=executed by=kw.executed.status measure=kw.build_modules.module_count where=kw.executed.command_label:build"
     "executed_by_install schema=executed bucket=install"
     "build_modules_by_install schema=build_modules bucket=install"
   )
@@ -408,6 +409,7 @@ else
   g2="$(cat "$Q/query_build_modules_count.json" 2> /dev/null)"
   g3="$(cat "$Q/query_timebox_tag_week.json" 2> /dev/null)"
   g4="$(cat "$Q/query_build_modules_by_status.json" 2> /dev/null)"
+  g6="$(cat "$Q/query_build_modules_by_install.json" 2> /dev/null)"
   nq="$(find "$Q" -maxdepth 1 -name 'query_*.json' | wc -l)"
   check "all ${#QUERIES[@]} query responses present ($nq) and none truncated (under the sink's group limit)" \
     python3 -c 'import glob,json,sys; fs=glob.glob(sys.argv[1]+"/query_*.json"); sys.exit(len(fs)!=int(sys.argv[2]) or any(json.load(open(f))["truncated"] for f in fs))' "$Q" "${#QUERIES[@]}"
@@ -416,16 +418,28 @@ else
     python3 -c 'import json,sys; print(sum(g["records"] for g in json.loads(sys.argv[1])["groups"]))' "${1:-$EMPTY}" 2> /dev/null
   }
   for kind in executed build_modules timebox; do
-    case "$kind" in executed) g="$g1" ;; build_modules) g="$g2" ;; *) g="$g3" ;; esac
+    case "$kind" in executed) g="$g1" ;; build_modules) g="$g6" ;; *) g="$g3" ;; esac
     want="$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM log_record WHERE body='$kind'")"
     check "query $kind: records sum ($(sum_records "$g")) == sink rows ($want)" test "$(sum_records "$g")" = "$want"
   done
-  want="$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM log_record WHERE body='build_modules'")"
-  check "modules vs failures (build_modules join executed by status): records sum ($(sum_records "$g4")) == build_modules rows ($want), both a success and a failure group" \
+  # build_modules rows whose executed row (same install and event id, as the sink's join) has label build
+  want="$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM log_record b JOIN log_record e
+    ON e.body='executed' AND e.event_id=b.event_id AND e.service_instance_id=b.service_instance_id
+    WHERE b.body='build_modules' AND b.service_instance_id<>''
+      AND json_extract(e.attributes,'\$.\"kw.executed.command_label\"')='build'")"
+  check "query build_modules, builds only: records sum ($(sum_records "$g2")) == build rows ($want)" \
+    test "$(sum_records "$g2")" = "$want" -a "$want" -gt 0
+  deploys="$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM log_record b JOIN log_record e
+    ON e.body='executed' AND e.event_id=b.event_id AND e.service_instance_id=b.service_instance_id
+    WHERE b.body='build_modules' AND b.service_instance_id<>''
+      AND json_extract(e.attributes,'\$.\"kw.executed.command_label\"') IN ('deploy','modules_deploy')")"
+  check "deploy-side build_modules rows reach the sink ($deploys rows from deploy or modules_deploy)" \
+    test "$deploys" -gt 0
+  check "modules vs failures (builds only, build_modules join executed by status): records sum ($(sum_records "$g4")) == build rows ($want), both a success and a failure group" \
     python3 -c 'import json,sys; g=json.loads(sys.argv[1])["groups"]; s={x["kw.executed.status"] for x in g}; sys.exit(0 if sum(x["records"] for x in g)==int(sys.argv[2]) and {"success","failure"}<=s else 1)' "${g4:-$EMPTY}" "$want"
   check "executed measure: every record numeric (non_numeric 0, measured == records)" \
     python3 -c 'import json,sys; g=json.loads(sys.argv[1])["groups"]; sys.exit(0 if g and all(x["non_numeric"]==0 and x["measured"]==x["records"] for x in g) else 1)' "$g1"
-  check "responses carry no install ids" bash -c '! grep -q service_instance_id <<<"$1"' _ "$schemas$attrs$g1$g2$g3$g4"
+  check "responses carry no install ids" bash -c '! grep -q service_instance_id <<<"$1"' _ "$schemas$attrs$g1$g2$g3$g4$g6"
   echo "  executed by command_label (per week), first groups:"
   python3 -c 'import json,sys
 for g in json.loads(sys.argv[1])["groups"][:4]:

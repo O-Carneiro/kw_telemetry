@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """MOCK usage generator for one install. Prints SQL that is fed to the install's own kw.db through kw's
-real insert views/triggers (build_modules_report, statistics_report, pomodoro_report). All values are random
-(seeded) and say nothing about real kw users. The record shapes (build, executed,
-timebox) are a demonstration of the pipeline, not a choice of which data kw collects.
+real insert views/triggers (build_modules_report, statistics_report, pomodoro_report). As real kw does,
+build, deploy and modules_deploy go through build_modules_report; list and uninstall through
+statistics_report. All values are random (seeded) and say nothing about real kw users. The record shapes
+(build_modules, executed, timebox) are a demonstration of the pipeline, not a choice of which data kw collects.
 usage: mockdata.py <idx> <N> [seed]   -> SQL on stdout; profile summary on stderr
 """
 import datetime, random, sys
@@ -45,6 +46,13 @@ def day():
 def hms():
     return "%02d:%02d:%02d" % (rng.randint(8, 22), rng.randint(0, 59), rng.randint(0, 59))
 
+def names(cnt):
+    return ",".join(sorted("MOD_%d" % m for m in rng.sample(range(1, 901), min(cnt, 5)))) if cnt else ""
+
+def build_modules_row(label, st, secs, cnt, mod_names):
+    return ("INSERT INTO build_modules_report (label_name,status,date,time,elapsed_time_in_secs,module_count,module_names) "
+            f"VALUES ('{label}','{st}','{day()}','{hms()}',{secs},{cnt},'{mod_names}');")
+
 out = []
 nb = rng.randint(4, 22)
 for _ in range(nb):
@@ -52,13 +60,16 @@ for _ in range(nb):
     secs = max(1, int(rng.lognormvariate(0, 0.35) * (60 + cnt * 1.1)))
     # As real kw: a failed build still records its .config modules and the full runtime.
     st = "failure" if rng.random() < 0.12 else "success"
-    names = ",".join(sorted("MOD_%d" % rng.randint(1, 900) for _ in range(min(cnt, 5)))) if cnt else ""
-    out.append("INSERT INTO build_modules_report (label_name,status,date,time,elapsed_time_in_secs,module_count,module_names) "
-               f"VALUES ('build','{st}','{day()}','{hms()}',{secs},{cnt},'{names}');")
+    out.append(build_modules_row("build", st, secs, cnt, names(cnt)))
 for label, mean, runs in other:
     for _ in range(runs):
         st = "failure" if rng.random() < 0.08 else "success"
-        out.append(f"INSERT INTO statistics_report (label_name,status,date,time,elapsed_time_in_secs) VALUES ('{label}','{st}','{day()}','{hms()}',{max(0, int(rng.expovariate(1 / mean)))});")
+        if label in ("deploy", "modules_deploy"):
+            secs = max(0, int(rng.expovariate(1 / mean)))
+            cnt = modules()
+            out.append(build_modules_row(label, st, secs, cnt, names(cnt)))
+        else:
+            out.append(f"INSERT INTO statistics_report (label_name,status,date,time,elapsed_time_in_secs) VALUES ('{label}','{st}','{day()}','{hms()}',{max(0, int(rng.expovariate(1 / mean)))});")
 if pomo_tag:
     for _ in range(rng.randint(2, 9)):
         out.append(f"INSERT INTO pomodoro_report (tag_name,date,time,duration,description) VALUES ('{pomo_tag}','{day()}','{hms()}',{rng.choice([900, 1500, 1800])},'mock');")

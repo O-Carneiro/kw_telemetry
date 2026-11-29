@@ -25,16 +25,21 @@ What it does:
    to lack that attribute and the other installs' records to have it. Stored times are coarsened to the week.
 2. Builds `kw_tele` and creates N installs, each with its own `HOME`, `KW_TELE_CONFIG`, `KW_DATA_DIR`,
    `KW_STATE_DIR`, a `kw.db` from kw's real `kwdb.sql`, the real `kw`, and the real `kw_tele`.
-   - **MOCK:** back-dated history over up to 8 weeks (build, executed, timebox shapes), inserted through
-     kw's own insert views. Seeded random values; they say nothing about real users. The shapes are a
-     demonstration, not a choice of which data kw collects.
+   - **MOCK:** back-dated history over up to 8 weeks (build_modules, executed, timebox shapes), inserted
+     through kw's own insert views. Seeded random values; they say nothing about real users. The shapes are
+     a demonstration, not a choice of which data kw collects.
    - Real: one `kw build` (fake kernel tree, stub `make`) and one `kw pomodoro` per install,
      `kw telemetry opt-in` / `opt-out` / `upload`. A few installs never opt in. One install opts in
      without history, then runs `kw build`; with no upload state yet, kw's gate starts a background
      upload, and the script waits for it (lock free, at most 95 s) before its own `kw telemetry upload`.
      The check on it is that it finished with `last_status=ok`; the build's event may go in either upload.
-   - MOCK builds fail about 12% of the time and are recorded as real kw records them: status `failure`,
-     the `.config` module count and names, the full runtime.
+   - MOCK builds fail about 12% of the time and, as in real kw, a failed build is still recorded with
+     status `failure`, a module count and names, and the full runtime.
+   - MOCK `deploy` and `modules_deploy` runs (about 8% failures) also go through `build_modules_report`, as
+     in real kw. `list` and `uninstall` go through `statistics_report` (an executed record only).
+   - Each MOCK build or deploy draws a module count from the install's profile (0 for the installs without
+     a `.config`) and carries up to 5 fake names, so the names do not add up to the count. Real kw records
+     the current `.config`'s module count and all its names.
 3. Checks: sink rows equal locally sent-marked records, no duplicates, second upload sends nothing
    (with and without history); installs that never opted in get exit 3 from `kw telemetry upload`. The
    install without history keeps its past events locally (`sent_at=-1`) and the sink holds exactly its
@@ -48,9 +53,13 @@ What it does:
    starts each; the checks expect the spawn file, `last_status=ok`, nothing pending, and the install's sink
    rows equal to its sent records, then the global equality again.
 5. Retrieval through `GET /analysis/schemas`, `GET /analysis/schema/{schema}/attributes` and
-   `GET /analysis/query` (schema, join, by, measure, bucket=week/install, one modules-vs-status join query
-   that must show both a success and a failure group; no query may come back truncated; needs a sink
-   that has these endpoints; skip with `--skip-retrieval`).
+   `GET /analysis/query` (schema, join, where, by, measure, bucket=week/install; no query may come back
+   truncated; needs a sink that has these endpoints; skip with `--skip-retrieval`). The two module queries,
+   `build_modules_count` and the modules-vs-status `build_modules_by_status`, join `executed` and keep
+   builds only (`where=kw.executed.command_label:build`); their record sums must equal the sink's
+   build_modules rows whose executed label is `build`, and the status query must show both a success and
+   a failure group. `build_modules_by_install` is unfiltered (builds and deploys) and must sum to all
+   build_modules rows.
 6. With `--export DIR` (needs the retrieval stage), after all checks, writes into DIR:
    - each response twice: `<name>.raw.json`, the server's bytes unchanged, and `<name>.json`, the same
      JSON indented with the server's key order; names: `schemas`, `attributes_{executed,build_modules,timebox}`,
