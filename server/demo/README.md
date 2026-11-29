@@ -5,13 +5,14 @@ found at `KW_REPO` (default `../../kworkflow` relative to `server/`, the sibling
 `tcc-public`). In a standalone clone, set `KW_REPO=/path/to/kworkflow`.
 
 ```sh
-demo/run.sh                    # about 45 s, 30 installs
+demo/run.sh                    # about 1 min, 30 installs
 demo/run.sh -n 12              # fewer installs (minimum 8)
 demo/run.sh --skip-retrieval   # stop after the storage checks
 demo/run.sh --keep             # keep the work directory (the stack is still stopped)
+demo/run.sh --export DIR       # also write the retrieval responses as JSON and CSV into DIR (new or empty)
 ```
 
-Needs: docker with compose, sqlite3, python3 (3.10+), curl, setsid, timeout. The first run pulls
+Needs: docker with compose, sqlite3, python3 (3.10+), curl, setsid, timeout, flock. The first run pulls
 `python:3.12-slim` and the collector image.
 
 What it does:
@@ -28,13 +29,62 @@ What it does:
      kw's own insert views. Seeded random values; they say nothing about real users. The shapes are a
      demonstration, not a choice of which data kw collects.
    - Real: one `kw build` (fake kernel tree, stub `make`) and one `kw pomodoro` per install,
-     `kw telemetry opt-in` / `opt-out` / `upload`. A few installs never opt in.
-3. Checks: sink rows equal locally sent-marked records, no duplicates, second upload sends nothing; sink
-   stopped gives `kw telemetry upload` exit 5, restarted gives exit 0 and each row stored once (D23). Also: the example exclusion, every stored time is 0 or a week instant
-   (Monday 00:13:00 UTC), and no duplicate (install, event id, kind).
-4. Retrieval through `GET /analysis/schemas`, `GET /analysis/schema/{schema}/attributes` and
-   `GET /analysis/query` (schema, join, by, measure, bucket=week, one modules-vs-status join query;
-   needs a sink that has these endpoints; skip with `--skip-retrieval`).
-5. Prints a summary, tears the stack down, exits non-zero if any check failed.
+     `kw telemetry opt-in` / `opt-out` / `upload`. A few installs never opt in. One install opts in
+     without history, then runs `kw build`; with no upload state yet, kw's gate starts a background
+     upload, and the script waits for it (lock free, at most 95 s) before its own `kw telemetry upload`.
+     The check on it is that it finished with `last_status=ok`; the build's event may go in either upload.
+   - MOCK builds fail about 12% of the time and are recorded as real kw records them: status `failure`,
+     the `.config` module count and names, the full runtime.
+3. Checks: sink rows equal locally sent-marked records, no duplicates, second upload sends nothing
+   (with and without history); installs that never opted in get exit 3 from `kw telemetry upload`. The
+   install without history keeps its past events locally (`sent_at=-1`) and the sink holds exactly its
+   sent events (same rows, same event ids, none of the excluded ones). Sink stopped gives
+   `kw telemetry upload` exit 5, restarted gives exit 0 and each row stored once (D23). Also: the example
+   exclusion, every stored time is 0 or a week instant (Monday 00:13:00 UTC), and no duplicate
+   (install, event id, kind).
+4. Uploads started by kw's gate, never by `kw telemetry upload`, one install per trigger: time since the
+   last send (`upload_interval` and `upload_backoff` set to 1 s) and a full batch (`batch_size` 3,
+   `upload_interval` left at its default). A non-exempt command that records nothing (`kw backup -h`)
+   starts each; the checks expect the spawn file, `last_status=ok`, nothing pending, and the install's sink
+   rows equal to its sent records, then the global equality again.
+5. Retrieval through `GET /analysis/schemas`, `GET /analysis/schema/{schema}/attributes` and
+   `GET /analysis/query` (schema, join, by, measure, bucket=week/install, one modules-vs-status join query
+   that must show both a success and a failure group; no query may come back truncated; needs a sink
+   that has these endpoints; skip with `--skip-retrieval`).
+6. With `--export DIR` (needs the retrieval stage), after all checks, writes into DIR:
+   - each response twice: `<name>.raw.json`, the server's bytes unchanged, and `<name>.json`, the same
+     JSON indented with the server's key order; names: `schemas`, `attributes_{executed,build_modules,timebox}`,
+     and `query_<name>` for each query;
+   - one CSV per response with a header row: `schemas.csv` (schema, records, installs),
+     `attributes_<schema>.csv` (name, records), and for the queries `executed_command_week.csv`,
+     `build_modules_count.csv`, `timebox_tag_week.csv`, `build_modules_by_status.csv`,
+     `executed_by_install.csv`, `build_modules_by_install.csv`. Query columns: the `by` attributes, then
+     `week` / `install`, then `records`, `installs`, and with a measure `measured`, `non_numeric`, `sum`,
+     `mean`, `min`, `max`;
+   - `manifest.txt`: a MOCK-data notice, what the `.raw.json` / `.json` / `.csv` files are, the UTC date, the kworkflow and kw_telemetry commits (`dirty` if
+     the work tree has changes), the kworkflow branch, SEED, the number of installs per role, each request's
+     parameters, and the list of files this run wrote.
+
+   DIR must not exist or be empty; otherwise the script exits 2 before starting anything.
+7. Prints a summary, tears the stack down, exits non-zero if any check failed.
+
+## Querying a kept database
+
+With `--keep`, the script ends with `kept: <work dir> (stack stopped)`; the work dir is
+`$TMPDIR/kwdemo.XXXXXX` (`/tmp` when `TMPDIR` is unset). The sink's database is `<work dir>/data/telemetry.db`. To serve it again, start
+only the sink on it, from `server/` (`env` because bash does not let `UID` be assigned):
+
+```sh
+WORK=/tmp/kwdemo.XXXXXX   # the path printed after "kept:"
+env UID="$(id -u)" GID="$(id -g)" SINK_DATA_DIR="$WORK/data" SINK_PORT=17999 \
+  docker compose -p kwdemo-kept up -d --build --wait sink
+curl -s http://127.0.0.1:17999/analysis/schemas
+curl -s --get http://127.0.0.1:17999/analysis/query --data-urlencode schema=executed --data-urlencode bucket=week
+docker compose -p kwdemo-kept down   # when done
+```
+
+The project name `kwdemo-kept` and port 17999 keep it apart from a demo run in progress (project `kwdemo`,
+ports searched upward from 18000 and 14318). Without the
+collector nothing new arrives; the database holds what the run stored. Remove the work dir when done.
 
 Files: `run.sh` (driver), `install.sh` (one simulated user), `mockdata.py` (MOCK history).

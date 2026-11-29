@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end demo: real kw + real kw_tele -> real collector -> real sink -> retrieval API.
 # The usage data is MOCK (seeded, back-dated); see demo/README.md.
-# usage: demo/run.sh [-n INSTALLS] [--skip-retrieval] [--keep]
+# usage: demo/run.sh [-n INSTALLS] [--skip-retrieval] [--keep] [--export DIR]
 # env:   SINK_PORT, COLLECTOR_PORT (default: first free port at or above 18000 / 14318), SEED (42),
 #        KW_REPO (kworkflow checkout on branch telemetry; default: ../../kworkflow from server/)
 # shellcheck disable=SC2016  # bash -c bodies are meant to expand their own $1
@@ -11,24 +11,41 @@ SHOW="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 N=30
 SKIP_RETRIEVAL=0
 KEEP=0
+EXPORT=""
+usage()
+{
+  echo "usage: $0 [-n INSTALLS] [--skip-retrieval] [--keep] [--export DIR]" >&2; exit 2
+}
 while [ $# -gt 0 ]; do
   case "$1" in
     -n)
+      [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage
       N="$2"; shift
       ;;
     --skip-retrieval) SKIP_RETRIEVAL=1 ;;
     --keep) KEEP=1 ;;
-    *)
-      echo "usage: $0 [-n INSTALLS] [--skip-retrieval] [--keep]" >&2; exit 2
+    --export)
+      if [ -z "${2:-}" ] || [[ "$2" == -* ]]; then usage; fi
+      EXPORT="$2"; shift
       ;;
+    *) usage ;;
   esac
   shift
 done
 [ "$N" -ge 8 ] || {
   echo "-n must be at least 8" >&2; exit 2
 }
+if [ -n "$EXPORT" ]; then
+  [ "$SKIP_RETRIEVAL" = 0 ] || {
+    echo "--export needs the retrieval stage; drop --skip-retrieval" >&2; exit 2
+  }
+  # A fresh directory only, so stale files from an earlier run never mix into this export.
+  if [ -e "$EXPORT" ] && { [ ! -d "$EXPORT" ] || [ -n "$(ls -A "$EXPORT")" ]; }; then
+    echo "--export $EXPORT exists and is not an empty directory" >&2; exit 2
+  fi
+fi
 
-for t in docker sqlite3 python3 curl setsid timeout; do
+for t in docker sqlite3 python3 curl setsid timeout flock; do
   command -v "$t" > /dev/null || {
     echo "missing: $t" >&2; exit 2
   }
@@ -153,6 +170,39 @@ wait_http()
   done
   return 1
 }
+state_val()
+{ # state_val <home> <key>: a value from kw_tele's telemetry.state
+  sed -n "s/^$2=//p" "$1/.local/state/kw/telemetry.state" 2> /dev/null | head -n 1
+}
+cfg_val()
+{ # cfg_val <home> <key> <default>: a telemetry.config value as kw reads it (the last line wins)
+  local v
+  v="$(sed -n "s/^$2=//p" "$1/.config/kw/telemetry.config" | tail -n 1)"
+  echo "${v:-$3}"
+}
+wait_upload()
+{ # wait_upload <home>: a gate-spawned kw_tele (timeout 90) started after telemetry.spawn and released the lock
+  local s="$1/.local/state/kw" at _
+  for _ in $(seq 190); do
+    if [ -f "$s/telemetry.spawn" ] && [ -f "$s/telemetry.state" ]; then
+      at="$(sed -n 's/^last_attempt_at=//p' "$s/telemetry.state" | head -n 1)"
+      if [ "${at:-0}" -ge "$(cat "$s/telemetry.spawn")" ] && flock -n "$s/telemetry.lock" true; then
+        return 0
+      fi
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+export -f wait_upload
+instance_id()
+{
+  sed -n 's/^instance_id=//p' "$1/.config/kw/telemetry.config" | tail -n 1
+}
+sink_rows_of()
+{
+  sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM log_record WHERE service_instance_id='$(instance_id "$1")'"
+}
 role()
 {
   cat "$1/role.txt"
@@ -196,6 +246,29 @@ echo "  installs: $(homes | wc -l)"
 stage "3. collection and storage"
 for h in $(by_role never); do
   check "$(basename "$h"): never opted in, nothing marked sent" test "$(local_sent "$h")" = 0
+  rc="$(cat "$h/upload1.rc" 2> /dev/null)"
+  check "$(basename "$h"): kw telemetry upload refused, exit 3 (got $rc)" test "$rc" = 3
+done
+for h in $(by_role in-nohistory); do
+  b="$(basename "$h")"
+  kdb="$h/.local/share/kw/kw.db"
+  iid="$(instance_id "$h")"
+  excl="$(sqlite3 "$kdb" 'SELECT COUNT(*) FROM event WHERE sent_at=-1')"
+  sent="$(local_sent "$h")"
+  srows="$(sink_rows_of "$h")"
+  gst="$(cat "$h/gate_status.txt" 2> /dev/null)"
+  check "$b: opted in without history: the gate-spawned upload finished ($(cat "$h/gate_upload.txt" 2> /dev/null)) with last_status $gst" \
+    test "$(cat "$h/gate_upload.txt" 2> /dev/null)" = "done" -a "$gst" = ok
+  check "$b: excluded history kept locally ($excl events with sent_at=-1)" test "$excl" -gt 0
+  check "$b: its sink rows ($srows) == its locally sent-marked records ($sent)" test "$srows" = "$sent" -a "$sent" -gt 0
+  local_ids="$(sqlite3 "$kdb" 'SELECT id FROM event WHERE sent_at>0 ORDER BY id' | tr '\n' ' ')"
+  sink_ids="$(sqlite3 -readonly "$DB" "SELECT DISTINCT event_id FROM log_record WHERE service_instance_id='$iid' ORDER BY event_id" | tr '\n' ' ')"
+  check "$b: its sink event ids ($sink_ids) == its local sent ids ($local_ids)" test "$sink_ids" = "$local_ids"
+  excl_ids="$(sqlite3 "$kdb" "SELECT group_concat(id) FROM event WHERE sent_at=-1")"
+  leaked="$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM log_record WHERE service_instance_id='$iid' AND event_id IN (${excl_ids:-NULL})")"
+  check "$b: none of its excluded (sent_at=-1) events is at the sink ($leaked rows)" test "$leaked" = 0
+  early="$(sqlite3 "$kdb" 'SELECT COUNT(*) FROM event WHERE sent_at>0 AND id <= (SELECT MAX(id) FROM event WHERE sent_at=-1)')"
+  check "$b: every sent id is above the last excluded id, no pre-opt-in event sent ($early not)" test "$early" = 0
 done
 expected="$(total_local_sent)"
 got="$(sink_count)"
@@ -203,8 +276,8 @@ check "sink log_record rows ($got) == locally sent-marked records ($expected)" t
 dups="$(sqlite3 -readonly "$DB" 'SELECT COUNT(*) FROM (SELECT 1 FROM log_record GROUP BY service_instance_id,event_id,body,attributes HAVING COUNT(*)>1)')"
 check "no duplicate record in the sink" test "$dups" = 0
 outs=""
-for h in $(by_role in-history); do outs="$outs$(kw_in "$h" telemetry upload 2>&1 | tail -n 1)"$'\n'; done
-check "second upload on every opted-in install: nothing to send, count unchanged" \
+for h in $(by_role in-history) $(by_role in-nohistory); do outs="$outs$(kw_in "$h" telemetry upload 2>&1 | tail -n 1)"$'\n'; done
+check "second upload on every opted-in install (with and without history): nothing to send, count unchanged" \
   bash -c '! grep -v "nothing to send" <<<"$1" | grep -q .' _ "$(sed '/^$/d' <<< "$outs")"
 check "sink count unchanged after second upload" test "$(sink_count)" = "$got"
 
@@ -215,7 +288,7 @@ for h in $(homes); do [ -f "$h/exclude_fields.txt" ] && xh="$h" && break; done
 if [ -z "$xh" ]; then
   fail "example exclusion: no install was given exclude_fields"
 else
-  xid="$(sed -n 's/^instance_id=//p' "$xh/.config/kw/telemetry.config" | head -n 1)"
+  xid="$(instance_id "$xh")"
   echo "  example exclusion: $(basename "$xh") (service_instance_id $xid) has exclude_fields=$XKEY"
   check "example exclusion: that install has build_modules records at the sink" \
     test "$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM log_record WHERE service_instance_id='$xid' AND body='build_modules'")" -gt 0
@@ -252,27 +325,92 @@ check "sink holds exactly the sent-marked records, no duplicates" \
   test "$(sink_count)" = "$(total_local_sent)" -a "$(sink_count)" -gt "$before" \
   -a "$(sqlite3 -readonly "$DB" 'SELECT COUNT(*) FROM (SELECT 1 FROM log_record GROUP BY service_instance_id,event_id,body,attributes HAVING COUNT(*)>1)')" = 0
 
+stage "4b. uploads started by kw's gate (no \`kw telemetry upload\`): both triggers"
+gate_check()
+{ # gate_check <home> <trigger>: run a non-exempt command that records nothing, wait, check the result
+  local h="$1" b
+  b="$(basename "$h")"
+  kw_in "$h" backup -h > /dev/null 2>&1
+  wait_upload "$h" || {
+    fail "$b ($2): gate-spawned upload did not finish within 95 s"
+    return
+  }
+  check "$b ($2): last_status $(state_val "$h" last_status), pending $(local_pending "$h")" \
+    test "$(state_val "$h" last_status)" = ok -a "$(local_pending "$h")" = 0
+  check "$b ($2): its sink rows ($(sink_rows_of "$h")) == its locally sent-marked records ($(local_sent "$h"))" \
+    test "$(sink_rows_of "$h")" = "$(local_sent "$h")"
+}
+gate_build()
+{ # gate_build <home>: one real kw build in the install's fake tree (one pending event)
+  (cd "$1/linux" && echo CONFIG_DEMO=m > .config && kw_in "$1" build > /dev/null 2>&1)
+}
+h="$(by_role in-history | sed -n 2p)"
+# Set after the build: with interval 1 s the build's own gate would already spawn.
+gate_build "$h"
+kw_in "$h" telemetry config --set-upload-interval 1 --set-upload-backoff 1 > /dev/null 2>&1
+sleep 2
+bs="$(cfg_val "$h" batch_size 500)"
+check "$(basename "$h") (time): pending $(local_pending "$h") > 0, below batch_size $bs, no spawn yet" \
+  test "$(local_pending "$h")" -gt 0 -a "$(local_pending "$h")" -lt "$bs" -a ! -e "$h/.local/state/kw/telemetry.spawn"
+echo "  trigger exercised on $(basename "$h"): time since last send (upload_interval=1 s elapsed)"
+gate_check "$h" time
+h="$(by_role in-history | sed -n 4p)"
+BATCH=3
+kw_in "$h" telemetry config --set-batch-size "$BATCH" --set-upload-backoff 1 > /dev/null 2>&1
+for _ in $(seq "$BATCH"); do gate_build "$h"; done
+sleep 2
+since=$(($(date +%s) - $(state_val "$h" last_success_at)))
+ui="$(cfg_val "$h" upload_interval 86400)"
+check "$(basename "$h") (batch): pending $(local_pending "$h") >= batch_size $BATCH, last send ${since} s ago < upload_interval $ui, no spawn yet" \
+  test "$(local_pending "$h")" -ge "$BATCH" -a "$since" -lt "$ui" -a ! -e "$h/.local/state/kw/telemetry.spawn"
+echo "  trigger exercised on $(basename "$h"): full batch ($BATCH pending, upload_interval not elapsed)"
+gate_check "$h" batch
+check "after the gate uploads: sink ($(sink_count)) == locally sent-marked records ($(total_local_sent)), no duplicates" \
+  test "$(sink_count)" = "$(total_local_sent)" \
+  -a "$(sqlite3 -readonly "$DB" 'SELECT COUNT(*) FROM (SELECT 1 FROM log_record GROUP BY service_instance_id,event_id,body,attributes HAVING COUNT(*)>1)')" = 0
+
 if [ "$SKIP_RETRIEVAL" = 1 ]; then
   stage "5. retrieval: skipped (--skip-retrieval)"
 else
   stage "5. retrieval through /analysis/schemas and /analysis/query"
+  Q="$WORK/q"
+  mkdir -p "$Q"
   get()
-  {
-    curl -fsS --get "$SINK$1" "${@:2}"
+  { # get <file> <path> [curl args...]: keep the raw response in $Q/<file> and print it
+    curl -fsS --get -o "$Q/$1" "$SINK$2" "${@:3}" && cat "$Q/$1"
   }
-  schemas="$(get /analysis/schemas)" || fail "GET /analysis/schemas"
+  schemas="$(get schemas.json /analysis/schemas)" || fail "GET /analysis/schemas"
   names="$(python3 -c 'import json,sys; print(" ".join(k["schema"] for k in json.loads(sys.argv[1])["schemas"]))' "${schemas:-$EMPTY}" 2> /dev/null)"
   check "schemas lists executed, build_modules, timebox (got: $names)" \
     bash -c 'for k in executed build_modules timebox; do [[ " $1 " == *" $k "* ]] || exit 1; done' _ "$names"
-  attrs="$(get /analysis/schema/build_modules/attributes)" || fail "GET /analysis/schema/build_modules/attributes"
+  for k in executed build_modules timebox; do
+    get "attributes_$k.json" "/analysis/schema/$k/attributes" > /dev/null || fail "GET /analysis/schema/$k/attributes"
+  done
+  attrs="$(cat "$Q/attributes_build_modules.json" 2> /dev/null)"
   check "build_modules attributes show kw.build_modules.module_names (no filter exists; kw_tele sends it unless the user excludes it)" \
     bash -c 'grep -q "kw.build_modules.module_names" <<<"$1"' _ "$attrs"
-  g1="$(get /analysis/query --data-urlencode schema=executed --data-urlencode by=kw.executed.command_label \
-    --data-urlencode measure=kw.executed.elapsed_time_in_secs --data-urlencode bucket=week)" || fail "GET /analysis/query executed"
-  g2="$(get /analysis/query --data-urlencode schema=build_modules --data-urlencode by=kw.build_modules.module_count)" || fail "GET /analysis/query build_modules"
-  g3="$(get /analysis/query --data-urlencode schema=timebox --data-urlencode by=kw.timebox.tag --data-urlencode bucket=week)" || fail "GET /analysis/query timebox"
-  g4="$(get /analysis/query --data-urlencode schema=build_modules --data-urlencode join=executed \
-    --data-urlencode by=kw.executed.status --data-urlencode measure=kw.build_modules.module_count)" || fail "GET /analysis/query build_modules join executed"
+  # name, then the /analysis/query parameters (no spaces inside a value)
+  QUERIES=(
+    "executed_command_week schema=executed by=kw.executed.command_label measure=kw.executed.elapsed_time_in_secs bucket=week"
+    "build_modules_count schema=build_modules by=kw.build_modules.module_count"
+    "timebox_tag_week schema=timebox by=kw.timebox.tag bucket=week"
+    "build_modules_by_status schema=build_modules join=executed by=kw.executed.status measure=kw.build_modules.module_count"
+    "executed_by_install schema=executed bucket=install"
+    "build_modules_by_install schema=build_modules bucket=install"
+  )
+  for q in "${QUERIES[@]}"; do
+    read -r name params <<< "$q"
+    args=()
+    for p in $params; do args+=(--data-urlencode "$p"); done
+    get "query_$name.json" /analysis/query "${args[@]}" > /dev/null || fail "GET /analysis/query $params"
+  done
+  g1="$(cat "$Q/query_executed_command_week.json" 2> /dev/null)"
+  g2="$(cat "$Q/query_build_modules_count.json" 2> /dev/null)"
+  g3="$(cat "$Q/query_timebox_tag_week.json" 2> /dev/null)"
+  g4="$(cat "$Q/query_build_modules_by_status.json" 2> /dev/null)"
+  nq="$(find "$Q" -maxdepth 1 -name 'query_*.json' | wc -l)"
+  check "all ${#QUERIES[@]} query responses present ($nq) and none truncated (under the sink's group limit)" \
+    python3 -c 'import glob,json,sys; fs=glob.glob(sys.argv[1]+"/query_*.json"); sys.exit(len(fs)!=int(sys.argv[2]) or any(json.load(open(f))["truncated"] for f in fs))' "$Q" "${#QUERIES[@]}"
   sum_records()
   {
     python3 -c 'import json,sys; print(sum(g["records"] for g in json.loads(sys.argv[1])["groups"]))' "${1:-$EMPTY}" 2> /dev/null
@@ -283,8 +421,8 @@ else
     check "query $kind: records sum ($(sum_records "$g")) == sink rows ($want)" test "$(sum_records "$g")" = "$want"
   done
   want="$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM log_record WHERE body='build_modules'")"
-  check "modules vs failures (build_modules join executed by status): records sum ($(sum_records "$g4")) == build_modules rows ($want); demo builds all succeed, so only a success group" \
-    bash -c 'python3 -c "import json,sys; g=json.loads(sys.argv[1])[\"groups\"]; s=[x[\"kw.executed.status\"] for x in g]; sys.exit(0 if sum(x[\"records\"] for x in g)==int(sys.argv[2]) and set(s)<={\"success\"} else 1)" "$1" "$2"' _ "$g4" "$want"
+  check "modules vs failures (build_modules join executed by status): records sum ($(sum_records "$g4")) == build_modules rows ($want), both a success and a failure group" \
+    python3 -c 'import json,sys; g=json.loads(sys.argv[1])["groups"]; s={x["kw.executed.status"] for x in g}; sys.exit(0 if sum(x["records"] for x in g)==int(sys.argv[2]) and {"success","failure"}<=s else 1)' "${g4:-$EMPTY}" "$want"
   check "executed measure: every record numeric (non_numeric 0, measured == records)" \
     python3 -c 'import json,sys; g=json.loads(sys.argv[1])["groups"]; sys.exit(0 if g and all(x["non_numeric"]==0 and x["measured"]==x["records"] for x in g) else 1)' "$g1"
   check "responses carry no install ids" bash -c '! grep -q service_instance_id <<<"$1"' _ "$schemas$attrs$g1$g2$g3$g4"
@@ -292,6 +430,90 @@ else
   python3 -c 'import json,sys
 for g in json.loads(sys.argv[1])["groups"][:4]:
     print("   ", g["week"], g["kw.executed.command_label"], "records", g["records"], "installs", g["installs"], "measured", g["measured"], "mean_secs", round(g["mean"], 1))' "${g1:-$EMPTY}" 2> /dev/null
+fi
+
+if [ -n "$EXPORT" ]; then
+  stage "6. export (MOCK data) to $EXPORT"
+  rev()
+  {
+    local r
+    r="$(git -C "$1" rev-parse HEAD 2> /dev/null)" || r=unknown
+    [ -n "$(git -C "$1" status --porcelain --untracked-files=no 2> /dev/null)" ] && r="$r dirty"
+    echo "$r"
+  }
+  mkdir -p "$EXPORT" || die "cannot create $EXPORT"
+  written="$(python3 - "$Q" "$EXPORT" << 'PY'
+import csv, json, os, shutil, sys
+
+src, out = sys.argv[1:3]
+STATS = ["measured", "non_numeric", "sum", "mean", "min", "max"]
+
+
+def load(name):
+    base = name[: -len(".json")]
+    shutil.copyfile(os.path.join(src, name), os.path.join(out, base + ".raw.json"))
+    with open(os.path.join(src, name), encoding="utf-8") as f:
+        doc = json.load(f)
+    with open(os.path.join(out, name), "w", encoding="utf-8") as f:
+        json.dump(doc, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    print(base + ".raw.json")
+    print(name)
+    return doc
+
+
+def write_csv(name, header, rows):
+    with open(os.path.join(out, name), "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(header)
+        w.writerows(rows)
+    print(name)
+
+
+doc = load("schemas.json")
+write_csv("schemas.csv", ["schema", "records", "installs"],
+          [[s["schema"], s["records"], s["installs"]] for s in doc["schemas"]])
+for k in ("executed", "build_modules", "timebox"):
+    doc = load(f"attributes_{k}.json")
+    write_csv(f"attributes_{k}.csv", ["name", "records"], [[a["name"], a["records"]] for a in doc["attributes"]])
+for f in sorted(os.listdir(src)):
+    if not f.startswith("query_"):
+        continue
+    doc = load(f)
+    name = f[len("query_"):-len(".json")]
+    rest = doc["bucket"] + ["records", "installs"] + (STATS if doc["measure"] is not None else [])
+    if doc["keyed"]:
+        # A by name collides with a group field, so the sink nests the attribute values under "key".
+        header = [f"key.{n}" for n in doc["by"]] + rest
+        rows = [[g["key"].get(n) for n in doc["by"]] + [g.get(c) for c in rest] for g in doc["groups"]]
+    else:
+        header = doc["by"] + rest
+        rows = [[g.get(c) for c in header] for g in doc["groups"]]
+    write_csv(f"{name}.csv", header, rows)
+PY
+)" || fail "export: JSON/CSV files"
+  {
+    echo "MOCK DATA: seeded, back-dated usage from demo/mockdata.py plus real kw commands in simulated installs; it says nothing about real kw users."
+    echo "date_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "files: <name>.raw.json = the server's response bytes unchanged; <name>.json = the same, indented (key order as served); <name>.csv = one row per group"
+    echo "kworkflow: $(rev "$KW_REPO")"
+    echo "kworkflow branch: $(git -C "$KW_REPO" rev-parse --abbrev-ref HEAD 2> /dev/null || echo unknown)"
+    echo "kw_telemetry: $(rev "$SHOW")"
+    echo "seed: $SEED"
+    echo "installs: $(homes | wc -l)"
+    for r in in-history in-nohistory never; do echo "role $r: $(by_role "$r" | wc -l)"; done
+    echo "schemas.json: GET /analysis/schemas"
+    for k in executed build_modules timebox; do echo "attributes_$k.json: GET /analysis/schema/$k/attributes"; done
+    for q in "${QUERIES[@]}"; do
+      read -r name params <<< "$q"
+      [ -f "$EXPORT/query_$name.json" ] || continue
+      echo "query_$name.json, $name.csv: GET /analysis/query?$(tr ' ' '&' <<< "$params")"
+    done
+    echo "files written by this run:"
+    sed 's/^/  /' <<< "$written"
+    echo "  manifest.txt"
+  } > "$EXPORT/manifest.txt" || fail "export: manifest.txt"
+  echo "  wrote $(($(grep -c . <<< "$written") + 1)) files"
 fi
 
 stage "summary"

@@ -50,12 +50,11 @@ nb = rng.randint(4, 22)
 for _ in range(nb):
     cnt = modules()
     secs = max(1, int(rng.lognormvariate(0, 0.35) * (60 + cnt * 1.1)))
-    if rng.random() < 0.12:
-        out.append(f"INSERT INTO statistics_report (label_name,status,date,time,elapsed_time_in_secs) VALUES ('build','failure','{day()}','{hms()}',{secs // 3});")
-    else:
-        names = ",".join(sorted("MOD_%d" % rng.randint(1, 900) for _ in range(min(cnt, 5)))) if cnt else ""
-        out.append("INSERT INTO build_modules_report (label_name,status,date,time,elapsed_time_in_secs,module_count,module_names) "
-                   f"VALUES ('build','success','{day()}','{hms()}',{secs},{cnt},'{names}');")
+    # As real kw: a failed build still records its .config modules and the full runtime.
+    st = "failure" if rng.random() < 0.12 else "success"
+    names = ",".join(sorted("MOD_%d" % rng.randint(1, 900) for _ in range(min(cnt, 5)))) if cnt else ""
+    out.append("INSERT INTO build_modules_report (label_name,status,date,time,elapsed_time_in_secs,module_count,module_names) "
+               f"VALUES ('build','{st}','{day()}','{hms()}',{secs},{cnt},'{names}');")
 for label, mean, runs in other:
     for _ in range(runs):
         st = "failure" if rng.random() < 0.08 else "success"

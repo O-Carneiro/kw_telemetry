@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One simulated kw user with an isolated HOME, real kw (repo mode) and real kw_tele on PATH.
-# usage: install.sh <idx> <N>   env: SHOW, KW_REPO, WORK, COLLECTOR_PORT, SEED
+# usage: install.sh <idx> <N>   env: SHOW, KW_REPO, WORK, COLLECTOR_PORT, SEED; function wait_upload (run.sh exports it)
 set -uo pipefail
 i="$1"
 n="$2"
@@ -63,15 +63,19 @@ case "$role" in
     ;;
   in-nohistory)
     kw_env kw telemetry opt-in > "$H/optin.log" 2>&1
-    # Recorded after consent, so it must be sent.
+    # Recorded after consent, so it must be sent. With no telemetry.state yet, kw's gate spawns a
+    # background upload here; wait for it so the explicit upload below does not race it.
     (cd "$T" && kw_env kw build > "$H/real_build2.log" 2>&1)
+    if wait_upload "$H"; then echo "done" > "$H/gate_upload.txt"; else echo timeout > "$H/gate_upload.txt"; fi
+    # Saved now: the explicit upload below rewrites last_status.
+    sed -n 's/^last_status=//p' "$H/.local/state/kw/telemetry.state" 2> /dev/null | head -n 1 > "$H/gate_status.txt"
     kw_env kw telemetry upload > "$H/upload1.log" 2>&1
     echo "upload exit $?" >> "$H/mock.log"
     ;;
   never)
     kw_env kw telemetry opt-out > "$H/optin.log" 2>&1
     kw_env kw telemetry upload > "$H/upload1.log" 2>&1
-    echo "upload exit $? (expected 3)" >> "$H/mock.log"
+    echo $? > "$H/upload1.rc"
     ;;
 esac
 echo "$role" > "$H/role.txt"
