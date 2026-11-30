@@ -8,6 +8,15 @@ def include(table, column):
     return not (table == "event" and column == "sent_at")
 
 
+def event_key(column):
+    return f"kw.event.{column}"
+
+
+def dropped_keys(exclude):
+    """The keys the user's exclude_fields removes from every record."""
+    return exclude - coarsen.PROTECTED_KEYS
+
+
 def quote(name):
     return '"{}"'.format(name.replace('"', '""'))
 
@@ -38,11 +47,14 @@ class Schema:
     event_columns: tuple
     extensions: tuple
 
+    @property
+    def exported_event_columns(self):
+        return tuple(c for c in self.event_columns if c not in coarsen.OMITTED_COLUMNS)
+
     def collected(self, exclude=frozenset()):
         """Attribute keys per event kind, as exported."""
-        dropped = exclude - coarsen.PROTECTED_KEYS
-        columns = (c for c in self.event_columns if c not in coarsen.OMITTED_COLUMNS)
-        base = [f"kw.event.{c}" for c in columns] + ["kw.event.kind"]
+        dropped = dropped_keys(exclude)
+        base = [event_key(c) for c in self.exported_event_columns] + [event_key("kind")]
         kinds = {"event": base}
         for extension in self.extensions:
             kinds[extension.table] = base + [c.key for c in extension.columns]

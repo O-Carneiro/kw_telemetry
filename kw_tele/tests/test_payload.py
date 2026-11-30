@@ -134,11 +134,13 @@ class TestPayloadShape(CliCase):
 class TestValueEncoding(CliCase):
     def test_null_columns_are_omitted_and_a_null_time_means_midnight(self):
         self.seed(0)
-        kwdb.add_executed(self.sb.db, date="2026-03-04", time=None)
+        # Local Monday midnight at UTC+3 is Sunday 21:00 UTC, the previous week; any later
+        # default time would land in the current week.
+        kwdb.add_executed(self.sb.db, date="2026-03-02", time=None)
         kwdb.add_timebox(self.sb.db, description=None)
-        executed, timebox = records(self.dry_run())
+        executed, timebox = records(self.dry_run(env={"TZ": "Etc/GMT-3"}))
         assert set(attrs(executed)) == TODAY_EXECUTED
-        assert executed["timeUnixNano"] == otlp.week_ns("2026-03-04", "00:00:00")
+        assert executed["timeUnixNano"] == otlp.week_ns("2026-03-01", "21:00:00")
         assert "kw.timebox.description" not in attrs(timebox)
 
     @pytest.mark.parametrize(

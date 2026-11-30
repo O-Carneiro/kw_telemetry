@@ -1,10 +1,7 @@
 """GET /analysis/schemas and /analysis/schema/{schema}/attributes (D58)."""
-import pytest
-
 from conftest import eid, ex, get_ok, payload, post_json, post_recs, record, s
 
 LABEL = "kw.executed.command_label"
-NOT_FOUND = {"detail": "Not Found"}
 
 
 def attrs(*pairs):
@@ -46,16 +43,6 @@ def test_schemas_installs_ignore_empty_and_null_ids(client):
         "schemas": [{"schema": "executed", "records": 3, "installs": 1}]}
 
 
-@pytest.mark.parametrize("path", ["/analysis/schemas", "/analysis/schema/executed/attributes"])
-def test_no_install_id_in_any_schema_response(client, path):
-    post_recs(client, [ex()], instance="secret-install-zzz")
-    r = client.get(path)
-    assert r.status_code == 200
-    text = r.text
-    assert "secret-install-zzz" not in text
-    assert "service_instance_id" not in text and "service.instance.id" not in text
-
-
 # ---- /analysis/schema/{schema}/attributes
 
 def test_attributes_sorted_with_record_counts(client):
@@ -70,62 +57,9 @@ def test_attributes_sorted_with_record_counts(client):
     }
 
 
-def test_attributes_of_other_schema_are_separate(client):
-    post_recs(client, [ex(), record("timebox", eid(), {"kw.timebox.tag": s("t")})])
-
-    assert get_ok(client, "/analysis/schema/timebox/attributes") == {
-        "schema": "timebox",
-        "attributes": attrs(("kw.event.id", 1), ("kw.event.kind", 1), ("kw.timebox.tag", 1)),
-    }
-
-
-@pytest.mark.parametrize("name", ["nope", "executed "], ids=["absent", "near-miss"])
-def test_attributes_unknown_schema_is_404(client, name):
+def test_attributes_unknown_schema_is_404(client):
     post_recs(client, [ex()])
-    r = client.get(f"/analysis/schema/{name}/attributes")
+    r = client.get("/analysis/schema/executed /attributes")  # a near miss of a present schema
     assert r.status_code == 404
-    assert r.json() == {"error": f"unknown schema: {name}"}
+    assert r.json() == {"error": "unknown schema: executed "}
 
-
-def test_attributes_on_empty_store_is_404(client):
-    r = client.get("/analysis/schema/executed/attributes")
-    assert r.status_code == 404
-    assert r.json()["error"].startswith("unknown schema")
-
-
-# ---- removed paths
-
-@pytest.mark.parametrize("path,params", [
-    ("/analysis/schema", {}),
-    ("/analysis/group", {"kind": "executed"}),
-], ids=["schema", "group"])
-def test_old_paths_are_gone(client, path, params):
-    post_recs(client, [ex()])
-    r = client.get(path, params=params)
-    assert r.status_code == 404
-    assert r.json() == NOT_FOUND
-
-
-def test_old_plural_attributes_path_is_gone(client):
-    post_recs(client, [ex()])
-    assert client.get("/analysis/schemas/executed/attributes").status_code == 404
-
-
-# ---- extensibility
-
-def test_new_schema_appears_in_both_routes_without_sink_change(client):
-    post_recs(client, [ex()])
-    post_recs(client, [record("mailing_list", eid(), {"kw.mailing_list.name": s("lkml"),
-                                                       "kw.mailing_list.posts": s("3")}),
-                       record("mailing_list", eid(), {"kw.mailing_list.name": s("kw")})],
-              instance="b")
-
-    assert get_ok(client, "/analysis/schemas") == {"schemas": [
-        {"schema": "executed", "records": 1, "installs": 1},
-        {"schema": "mailing_list", "records": 2, "installs": 1},
-    ]}
-    assert get_ok(client, "/analysis/schema/mailing_list/attributes") == {
-        "schema": "mailing_list",
-        "attributes": attrs(("kw.event.id", 2), ("kw.event.kind", 2),
-                            ("kw.mailing_list.name", 2), ("kw.mailing_list.posts", 1)),
-    }

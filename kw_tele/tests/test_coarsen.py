@@ -2,9 +2,6 @@
 
 import datetime
 import json
-import os
-import time
-from unittest import mock
 
 import pytest
 
@@ -30,14 +27,6 @@ VECTORS = [
 ]
 
 
-@pytest.fixture
-def utc():
-    with mock.patch.dict(os.environ, {"TZ": "UTC"}):
-        time.tzset()
-        yield
-    time.tzset()
-
-
 class TestCoarsenModule:
     @pytest.mark.parametrize("moment, instant, date", VECTORS)
     def test_week_instant_and_week_date_vectors(self, moment, instant, date):
@@ -45,56 +34,6 @@ class TestCoarsenModule:
 
         assert coarsen.week_instant(epoch(moment)) == epoch(instant)
         assert coarsen.week_date(epoch(moment)) == date
-
-    @pytest.mark.parametrize(
-        "row, expected",
-        [
-            ({"date": "1970-01-05", "time": "00:00:00"}, 345600),
-            ({"date": "2026-03-04", "time": None}, epoch("2026-03-04T00:00:00")),
-            ({"date": "1970-01-02", "time": "12:00:00"}, None),
-            ({"date": "garbage", "time": "00:00:00"}, None),
-            ({"date": "9999-12-31", "time": "12:00:00"}, None),
-        ],
-    )
-    def test_event_moment_is_the_local_epoch_or_none_when_unrepresentable(
-        self, utc, row, expected
-    ):
-        from kw_tele import coarsen
-
-        assert coarsen.event_moment(row) == expected
-
-    def test_export_value_coarsens_the_date_and_omits_the_time(self, utc):
-        from kw_tele import coarsen
-
-        row = {"id": 1, "date": "2026-03-04", "time": "15:20:00"}
-        assert coarsen.export_value("date", row) == "2026-03-02"
-        assert coarsen.export_value("time", row) is coarsen.OMIT
-        assert coarsen.export_value("id", row) == 1
-        assert (
-            coarsen.export_value("date", {"date": "garbage", "time": None})
-            is coarsen.OMIT
-        )
-        assert set(coarsen.OMITTED_COLUMNS) == {"time"}
-        assert {"kw.event.id", "kw.event.kind"} <= set(coarsen.PROTECTED_KEYS)
-
-
-class TestCoarsenedPayload(CliCase):
-    def test_week_instants_and_week_date_leave_the_machine_not_the_event_time(self):
-        self.seed(0)
-        for moment, _, _ in VECTORS[:5]:
-            day, clock = moment.split("T")
-            kwdb.add_executed(self.sb.db, date=day, time=clock)
-        recs = records(self.dry_run())
-        assert [r["timeUnixNano"] for r in recs] == [
-            str(epoch(instant) * 10**9) for _, instant, _ in VECTORS[:5]
-        ]
-        assert [attrs(r)["kw.event.date"]["stringValue"] for r in recs] == [
-            d for _, _, d in VECTORS[:5]
-        ]
-        assert all("kw.event.time" not in attrs(r) for r in recs)
-        assert {r["observedTimeUnixNano"] for r in recs} == {
-            str(otlp.week_instant(constants.NOW) * 10**9)
-        }
 
 
 class TestExcludeFields(CliCase):

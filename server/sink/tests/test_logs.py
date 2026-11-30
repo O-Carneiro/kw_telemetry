@@ -10,7 +10,6 @@ from conftest import executed, fresh_rows, payload, post_json, record, s
 pytestmark = pytest.mark.usefixtures("raw_times")
 
 
-EDGES_STORED = ["12", "-12", "0", "007", str(2**63 - 1), str(-(2**63)), 12, -12]  # JSON ints stay ints
 LONE = "\ud800"  # a JSON "\ud800" decodes to a str that cannot be encoded as UTF-8
 
 
@@ -90,15 +89,17 @@ def test_record_is_stored_whole_and_committed_before_200(client, db_path):
 
 
 def test_int64_edge_values_are_stored_not_sent_to_raw(client, db_path):
-    edges = ["12", "-12", "0", "007", str(2**63 - 1), str(-(2**63)), 12, -12]
+    # (sent, stored): JSON ints stay ints
+    edges = [("12", "12"), ("-12", "-12"), ("0", "0"), ("007", "007"), (str(2**63 - 1),) * 2,
+             (str(-(2**63)),) * 2, (12, 12), (-12, -12)]
     rec = executed(1)
-    for n, val in enumerate(edges):
-        with_attr(rec, f"kw.n{n}", {"intValue": val})
+    for n, (sent, _) in enumerate(edges):
+        with_attr(rec, f"kw.n{n}", {"intValue": sent})
     assert post_json(client, payload([rec])).status_code == 200
     assert count(db_path, "log_record_raw") == 0
     attrs = json.loads(fresh_rows(db_path, "SELECT attributes FROM log_record")[0][0])
     assert {k: v for k, v in attrs.items() if k.startswith("kw.n")} == {
-        f"kw.n{n}": EDGES_STORED[n] for n in range(len(edges))}
+        f"kw.n{n}": stored for n, (_, stored) in enumerate(edges)}
 
 
 def test_pipeline_hop_resource_attribute_is_stored(client, db_path):
@@ -192,13 +193,18 @@ POISON = {
 }
 
 
-@pytest.mark.parametrize("poison,marker", POISON.values(), ids=POISON.keys())
-def test_unstorable_record_goes_raw_and_its_neighbours_land(client, db_path, poison, marker):
-    r = post_json(client, payload([executed(1), poison, executed(3)]))
+def test_unstorable_records_go_raw_their_neighbours_land_and_retrieval_still_works(client, db_path):
+    poisons = [p for p, _ in POISON.values()]
+    # one batch: any poison that slips into log_record changes the counts
+    r = post_json(client, payload([executed(1), *poisons, executed(3)]))
     assert r.status_code == 200
-    assert (count(db_path), count(db_path, "log_record_raw"), count(db_path, "export_batch")) == (2, 1, 1)
-    if marker:
-        assert marker in raw_blob(db_path)
+    assert (count(db_path), count(db_path, "log_record_raw"), count(db_path, "export_batch")) == (
+        2, len(POISON), 1)
+    blob = raw_blob(db_path)
+    assert [m for _, m in POISON.values() if m and m not in blob] == []
+    assert post_json(client, odd_text_in_resource()).status_code == 200
+    assert client.get("/analysis/schemas").status_code == 200
+    assert client.get("/analysis/query", params={"schema": "executed"}).status_code == 200
 
 
 # a malformed batch is never rejected; whatever part of it is unusable is kept raw
@@ -212,25 +218,17 @@ BAD_SHAPES = {
 }
 
 
-@pytest.mark.parametrize("body", BAD_SHAPES.values(), ids=BAD_SHAPES.keys())
-def test_malformed_batch_shapes_are_200_and_recorded(client, db_path, body):
-    r = client.post("/v1/logs", content=json.dumps(body), headers={"content-type": "application/json"})
-    assert r.status_code == 200
-    assert count(db_path, "export_batch") == 1
+def test_malformed_batch_shapes_are_200_and_recorded(client, db_path):
+    for name, body in BAD_SHAPES.items():
+        r = client.post("/v1/logs", content=json.dumps(body), headers={"content-type": "application/json"})
+        assert r.status_code == 200, name
+    assert count(db_path, "export_batch") == len(BAD_SHAPES)
 
 
 def test_unstorable_resource_text_sends_the_whole_batch_to_raw(client, db_path):
     assert post_json(client, payload([executed(1)], instance="inst" + LONE)).status_code == 200
     assert post_json(client, odd_text_in_resource()).status_code == 200
     assert (count(db_path), count(db_path, "log_record_raw")) == (0, 2)
-
-
-def test_retrieval_keeps_working_after_poison(client, db_path):
-    for poison, _ in POISON.values():
-        assert post_json(client, payload([executed(1), poison])).status_code == 200
-    assert post_json(client, odd_text_in_resource()).status_code == 200
-    assert client.get("/analysis/schemas").status_code == 200
-    assert client.get("/analysis/query", params={"schema": "executed"}).status_code == 200
 
 
 def test_unparseable_request_bodies_are_kept_verbatim_in_raw(client, db_path):
@@ -264,7 +262,3 @@ def test_storage_failure_returns_503_and_rolls_back_the_batch_row(client, db_pat
     assert post_json(client, payload([executed(1)])).status_code == 200
     assert (count(db_path, "export_batch"), count(db_path)) == (1, 1)
 
-
-@pytest.mark.parametrize("method,path", [("post", "/v1/metrics"), ("get", "/stats"), ("get", "/stats/logs")])
-def test_legacy_metrics_routes_are_gone(client, method, path):
-    assert getattr(client, method)(path).status_code == 404

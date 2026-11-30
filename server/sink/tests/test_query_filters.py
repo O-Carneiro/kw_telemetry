@@ -74,17 +74,14 @@ def test_where_round_trips_every_by_group_value(client):
         assert total(client, schema="c", where=f"v:{text}") == n
 
 
-@pytest.mark.parametrize("stored, text, other", [
-    pytest.param(i(42), "42", "42.0", id="int-as-decimal-text"),
-    pytest.param(i(-5), "-5", "5", id="negative-int"),
-    pytest.param(bl(True), "true", "1", id="bool-true"),
-    pytest.param(bl(False), "false", "0", id="bool-false"),
-    pytest.param(s("Abc"), "Abc", "abc", id="case-sensitive"),
-])
-def test_where_matches_the_shown_text_only(client, stored, text, other):
-    post_recs(client, [record("c", eid(), {"v": stored})])
-    assert total(client, schema="c", where=f"v:{text}") == 1
-    assert total(client, schema="c", where=f"v:{other}") == 0
+def test_where_matches_the_shown_text_only(client):
+    # (stored, shown text, a text that must not match)
+    cases = [(i(42), "42", "42.0"), (i(-5), "-5", "5"), (bl(True), "true", "1"),
+             (bl(False), "false", "0"), (s("Abc"), "Abc", "abc")]
+    post_recs(client, [record("c", eid(), {f"v{n}": stored}) for n, (stored, _, _) in enumerate(cases)])
+    for n, (_, text, other) in enumerate(cases):
+        assert total(client, schema="c", where=f"v{n}:{text}") == 1, text
+        assert total(client, schema="c", where=f"v{n}:{other}") == 0, other
 
 
 def test_null_and_absent_never_match_but_empty_string_does(client):
@@ -94,27 +91,19 @@ def test_null_and_absent_never_match_but_empty_string_does(client):
     assert total(client, schema="c", where="v:null") == 0
 
 
-@pytest.mark.parametrize("where, prefix", [
-    pytest.param("nocolon", "where", id="no-colon"),
-    pytest.param("", "where", id="empty"),
-    pytest.param("no.such.attr:x", "unknown attribute", id="unknown-attribute"),
-    pytest.param('bad"name:x', "unknown attribute", id="quote-in-name"),
-])
-def test_where_malformed_or_unknown_is_400(client, where, prefix):
+def test_where_without_a_colon_is_400(client):
+    # an unknown where attribute: test_attribute_of_a_non_joined_schema_is_400
     post_recs(client, [ex()])
-    err(client, prefix, schema="executed", where=where)
+    for where in ("nocolon", ""):
+        err(client, "where", schema="executed", where=where)
 
 
-@pytest.mark.parametrize("value", [
-    pytest.param("x' OR '1'='1", id="quote-or"),
-    pytest.param("x'; DROP TABLE log_record; --", id="drop-table"),
-    pytest.param("%", id="like-wildcard"),
-    pytest.param('x" OR 1=1 --', id="double-quote"),
-])
-def test_where_sql_metacharacters_stay_inert(client, db_path, value):
-    post_recs(client, [ex("build"), ex(value)])
-    assert total(client, schema="executed", where=f"{LABEL}:{value}") == 1
-    assert fresh_rows(db_path, "SELECT COUNT(*) FROM log_record")[0][0] == 2
+def test_where_sql_metacharacters_stay_inert(client, db_path):
+    values = ["x' OR '1'='1", "x'; DROP TABLE log_record; --", "%", 'x" OR 1=1 --']
+    post_recs(client, [ex("build")] + [ex(v) for v in values])
+    for value in values:
+        assert total(client, schema="executed", where=f"{LABEL}:{value}") == 1, value
+    assert fresh_rows(db_path, "SELECT COUNT(*) FROM log_record")[0][0] == len(values) + 1
 
 
 # --- from / to ---
@@ -160,12 +149,10 @@ def test_time_zero_is_the_week_of_1969_12_29(client):
         {"week": "1969-12-29", LABEL: "epoch", "records": 1, "installs": 1}]
 
 
-@pytest.mark.parametrize("bound", [{"from": "2000-01-01"}, {"to": "2100-01-01"},
-                                   {"from": "2000-01-01", "to": "2100-01-01"}],
-                         ids=["from", "to", "both"])
-def test_null_time_is_excluded_when_either_bound_is_given(client, bound):
+def test_null_time_is_excluded_when_either_bound_is_given(client):
     post_recs(client, [no_time(ex("none")), ex("some", t="2026-11-18T00:00:00")])
-    assert labels(client, **bound) == ["some"]
+    assert labels(client, **{"from": "2000-01-01"}) == ["some"]
+    assert labels(client, to="2100-01-01") == ["some"]
     assert labels(client) == ["none", "some"]
 
 
@@ -175,14 +162,12 @@ def test_from_after_to_gives_200_and_no_groups(client):
               ) == response(by=[LABEL], frm="2026-11-23", to="2026-11-16")
 
 
+# one case per branch of _bound, for each bound; only the regex rejects the compact date
+# (date.fromisoformat accepts it since Python 3.11)
 @pytest.mark.parametrize("name, value", [
     pytest.param("from", "2026-1-5", id="from-unpadded"),
     pytest.param("from", "2026-02-30", id="from-not-a-date"),
     pytest.param("from", "20261116", id="from-compact"),
-    pytest.param("from", "2026-11-16T00:00:00", id="from-datetime"),
-    pytest.param("from", " 2026-11-16", id="from-space"),
-    pytest.param("from", "", id="from-empty"),
-    pytest.param("to", "yesterday", id="to-word"),
     pytest.param("to", "2026-13-01", id="to-month-13"),
     pytest.param("to", "2026-11-16\n", id="to-newline"),
 ])
@@ -269,7 +254,6 @@ def test_attribute_of_a_non_joined_schema_is_400(client):
 
 
 @pytest.mark.parametrize("join, prefix", [
-    pytest.param("nope", "unknown schema", id="unknown"),
     pytest.param("executed,nope", "unknown schema", id="one-unknown"),
     pytest.param("executed,executed", "join", id="duplicate"),
     pytest.param("build_modules", "join", id="self"),
@@ -288,20 +272,6 @@ def test_where_on_a_joined_attribute_drops_events_with_no_match(client):
     assert ok(client, schema="build_modules", join="executed", where=f"{STATUS}:success"
               )["groups"] == [{"records": 1, "installs": 1}]
     assert total(client, schema="build_modules", join="executed", where=f"{STATUS}:") == 0
-
-
-def test_join_with_filters_and_bucket_still_hides_install_ids(client):
-    pair(client, "success", 4, t="2026-11-17T00:00:00", instance="secret-install-a")
-    pair(client, "failed", 8, t="2026-11-24T00:00:00", instance="secret-install-b")
-    r = query(client, schema="build_modules", join="executed", by=STATUS, bucket="week,install",
-              **{"from": "2026-11-16", "to": "2026-11-23"})
-    assert r.status_code == 200, r.text
-    assert "secret-install" not in r.text
-    assert r.json()["groups"] == [
-        {"week": "2026-11-16", "install": "install 1", STATUS: "success", "records": 1,
-         "installs": 1},
-        {"week": "2026-11-23", "install": "install 2", STATUS: "failed", "records": 1,
-         "installs": 1}]
 
 
 def test_more_than_63_joins_is_400_not_500(client):

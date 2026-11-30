@@ -79,15 +79,16 @@ def _build(conn, schema, resource, condition, params, limit, export, exclude):
     first_id, last_id = events[0][names.index("id")], events[-1][names.index("id")]
     extension_rows = _extension_rows(conn, schema.extensions, first_id, last_id)
     observed = str(coarsen.week_instant(resource.now) * 10**9)
-    dropped = exclude - coarsen.PROTECTED_KEYS
+    dropped = reflect.dropped_keys(exclude)
+    columns = schema.exported_event_columns
 
     records, marks = [], []
     for *values, sent_at, raw_date, raw_time in events:
         event = dict(zip(names, values))
         marks.append((event["id"], raw_date, raw_time))
-        exported = ((name, coarsen.export_value(name, event)) for name in event)
+        exported = ((name, coarsen.export_value(name, event)) for name in columns)
         event_attributes = [
-            (f"kw.event.{name}", value) for name, value in exported if value is not coarsen.OMIT
+            (reflect.event_key(name), value) for name, value in exported if value is not coarsen.OMIT
         ]
         moment = coarsen.event_moment(event)
         matches = [
@@ -96,9 +97,9 @@ def _build(conn, schema, resource, condition, params, limit, export, exclude):
             for row in extension_rows[extension.table].get(event["id"], [])
         ] or [("event", [])]
         for kind, extra in matches:
-            pairs = event_attributes + [("kw.event.kind", kind)] + extra
+            pairs = event_attributes + [(reflect.event_key("kind"), kind)] + extra
             if export:
-                pairs.append(("kw.event.sent_at", sent_at))
+                pairs.append((reflect.event_key("sent_at"), sent_at))
             records.append(
                 {
                     "timeUnixNano": _time_unix_nano(moment),

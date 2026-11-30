@@ -64,13 +64,6 @@ _conn: sqlite3.Connection
 
 
 _DIGITS = re.compile(r"-?[0-9]+", re.ASCII)  # fullmatch: no trailing newline slips through
-_INT64 = range(-(2**63), 2**63)
-
-
-def _int64_ok(val):
-    if isinstance(val, str) and not _DIGITS.fullmatch(val):
-        return False
-    return int(val) in _INT64
 
 
 def _scalar(key, val):
@@ -80,7 +73,10 @@ def _scalar(key, val):
     elif key == "boolValue":
         ok = isinstance(val, bool)
     elif key == "intValue":
-        ok = isinstance(val, (int, str)) and not isinstance(val, bool) and _int64_ok(val)
+        try:
+            ok = _i64(val) is not None
+        except (TypeError, ValueError):  # re-raised below as ValueError, the type the raw reason names
+            ok = False
     else:
         ok = isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
     if not ok:
@@ -88,30 +84,30 @@ def _scalar(key, val):
     return val
 
 
-def _anyvalue(v, strict=False):
-    if strict and not isinstance(v, dict):
+def _anyvalue(v):
+    if not isinstance(v, dict):
         raise TypeError("AnyValue is not an object")
     for key in ("stringValue", "boolValue", "intValue", "doubleValue", "bytesValue"):
         if key in v:  # bytesValue stays its base64 string
-            return _scalar(key, v[key]) if strict else v[key]
+            return _scalar(key, v[key])
     if "arrayValue" in v:
         values = v["arrayValue"].get("values", [])
-        if strict and not isinstance(values, list):
+        if not isinstance(values, list):
             raise TypeError("arrayValue.values is not a list")
-        return [_anyvalue(x, strict) for x in values]
+        return [_anyvalue(x) for x in values]
     if "kvlistValue" in v:
-        return _attrs(v["kvlistValue"].get("values", []), strict)
+        return _attrs(v["kvlistValue"].get("values", []))
     return None
 
 
-def _attrs(kvs, strict=False):
-    if strict and not isinstance(kvs, list):
+def _attrs(kvs):
+    if not isinstance(kvs, list):
         raise TypeError("attributes is not a list")
     out = {}
     for kv in kvs:
-        if strict and not (isinstance(kv, dict) and isinstance(kv.get("key"), str)):
+        if not (isinstance(kv, dict) and isinstance(kv.get("key"), str)):
             raise TypeError("bad key/value entry")
-        out[kv["key"]] = _anyvalue(kv.get("value", {}), strict)
+        out[kv["key"]] = _anyvalue(kv.get("value", {}))
     return out
 
 
@@ -184,12 +180,12 @@ def _dedupe_key(instance, body, event_id, time_ns, attrs_json):
 
 def _log_row(resource, scope, rec):
     """One log_record row; raises ValueError/TypeError/KeyError/AttributeError if rec does not fit."""
-    attrs = _attrs(rec.get("attributes") or [], strict=True)
+    attrs = _attrs(rec.get("attributes") or [])
     body = rec.get("body") or {}
     if not isinstance(body, dict):
         raise TypeError("body is not an object")
-    body = _anyvalue(body, strict=True) if "stringValue" in body else (
-        json.dumps(_anyvalue(body, strict=True)) if body else None
+    body = _anyvalue(body) if "stringValue" in body else (
+        json.dumps(_anyvalue(body)) if body else None
     )
     _check_text(attrs)
     event_id = _event_id(rec)
@@ -229,7 +225,7 @@ def _split_logs(body):
         return
     for rl in resource_logs:
         try:
-            resource = _attrs(rl.get("resource", {}).get("attributes", []), strict=True)
+            resource = _attrs(rl.get("resource", {}).get("attributes", []))
             scopes = rl.get("scopeLogs", [])
             if not isinstance(scopes, list):
                 raise TypeError("scopeLogs is not a list")

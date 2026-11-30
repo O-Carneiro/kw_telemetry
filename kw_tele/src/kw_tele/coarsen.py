@@ -37,8 +37,6 @@ def event_moment(row):
 
 def export_value(column, row):
     """The value of one event column as it leaves the machine, or OMIT."""
-    if column == "time":
-        return OMIT
     if column == "date":
         moment = event_moment(row)
         return OMIT if moment is None else week_date(moment)

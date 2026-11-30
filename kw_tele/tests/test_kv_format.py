@@ -3,8 +3,6 @@
 
 import os
 
-import pytest
-
 from helpers.cli_case import CliCase
 from helpers import kvfile
 from helpers.constants import CONFIG_KEYS
@@ -60,69 +58,80 @@ class TestConfigGrammar(CliCase):
         }
         assert self.sb.run("consent").out.strip() == "yes"
 
-    @pytest.mark.parametrize(
-        "key, raw, expected",
-        [
-            ("batch_size", "1", "1"),
-            ("batch_size", "5000", "5000"),
-            ("batch_size", "5001", "500"),
-            ("batch_size", "0", "500"),
-            ("batch_size", "08", "500"),
-            ("batch_size", "abc", "500"),
-            ("batch_size", "", "500"),
-            ("upload_interval", "1", "1"),
-            ("upload_interval", "31536000", "31536000"),
-            ("upload_interval", "31536001", "86400"),
-            ("upload_backoff", "31536000", "31536000"),
-            ("upload_backoff", "31536001", "3600"),
-            ("upload_backoff", "007", "3600"),
-        ],
-    )
-    def test_numeric_values_follow_the_integer_grammar_and_range(
-        self, key, raw, expected
-    ):
-        self.sb.write_config(f"{key}={raw}\n")
-        assert listing(self.sb.run("config"))[key] == expected
+    # Each file sets every validated key; the three numbers share one integer grammar.
+    FILES = [
+        (
+            {
+                "batch_size": "1",
+                "upload_interval": "1",
+                "upload_backoff": "31536000",
+                "exclude_fields": " a.b ,, c.d , a.b ,not.a.key",
+                "endpoint": "https://collector.example.org:4318/v1/logs",
+            },
+            {
+                "batch_size": "1",
+                "upload_interval": "1",
+                "upload_backoff": "31536000",
+                "exclude_fields": "a.b,c.d,not.a.key",
+                "endpoint": "https://collector.example.org:4318/v1/logs",
+            },
+        ),
+        (
+            {
+                "batch_size": "5000",
+                "upload_interval": "31536000",
+                "upload_backoff": "007",
+                "exclude_fields": ",,,",
+                "endpoint": "ftp://host/x",
+            },
+            {
+                "batch_size": "5000",
+                "upload_interval": "31536000",
+                "upload_backoff": "3600",
+                "exclude_fields": "",
+                "endpoint": DEFAULTS["endpoint"],
+            },
+        ),
+        (
+            {
+                "batch_size": "5001",
+                "upload_interval": "31536001",
+                "upload_backoff": "31536001",
+                "exclude_fields": "",
+                "endpoint": "http:///v1/logs",
+            },
+            DEFAULTS,
+        ),
+        (
+            {
+                "batch_size": "",
+                "upload_interval": "0",
+                "upload_backoff": "abc",
+                "exclude_fields": "",
+                "endpoint": "",
+            },
+            DEFAULTS,
+        ),
+        (
+            {
+                "batch_size": "08",
+                "upload_interval": "abc",
+                "upload_backoff": "0",
+                "exclude_fields": "",
+                "endpoint": "",
+            },
+            DEFAULTS,
+        ),
+    ]
 
-    @pytest.mark.parametrize(
-        "raw, expected",
-        [
-            ("kw.event.date", "kw.event.date"),
-            (" a.b ,, c.d , a.b ,", "a.b,c.d"),
-            (",,,", ""),
-            ("", ""),
-            ("not.a.key,kw.event.date", "not.a.key,kw.event.date"),
-        ],
-        ids=[
-            "single",
-            "spaces-empties-duplicates",
-            "only-empties",
-            "empty",
-            "unknown-key",
-        ],
-    )
-    def test_exclude_fields_is_a_normalised_comma_list_printed_by_config(
-        self, raw, expected
-    ):
-        self.sb.write_config(f"exclude_fields={raw}\n")
-        out = listing(self.sb.run("config"))
-        assert out["exclude_fields"] == expected
-
-    @pytest.mark.parametrize(
-        "raw, expected",
-        [
-            (
-                "https://collector.example.org:4318/v1/logs",
-                "https://collector.example.org:4318/v1/logs",
-            ),
-            ("ftp://host/x", DEFAULTS["endpoint"]),
-            ("http:///v1/logs", DEFAULTS["endpoint"]),
-            ("", DEFAULTS["endpoint"]),
-        ],
-    )
-    def test_endpoint_must_be_an_http_or_https_url(self, raw, expected):
-        self.sb.write_config(f"endpoint={raw}\n")
-        assert listing(self.sb.run("config"))["endpoint"] == expected
+    def test_values_follow_their_grammar_or_fall_back_to_the_default(self):
+        got, expected = [], []
+        for written, listed in self.FILES:
+            self.sb.write_config("".join(f"{k}={v}\n" for k, v in written.items()))
+            out = listing(self.sb.run("config"))
+            got.append({k: out[k] for k in DEFAULTS})
+            expected.append(listed)
+        assert got == expected
 
 
 class TestStateGrammar(CliCase):

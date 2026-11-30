@@ -8,6 +8,7 @@ import pytest
 
 from helpers.cli_case import CliCase
 from helpers import kwdb
+from kw_tele import commands
 
 EP = "http://collector.test:4318/v1/logs"
 OTHER = "http://elsewhere.test/v1/logs"
@@ -201,15 +202,20 @@ class TestConfigWriteLock(CliCase):
         [["consent", "--set", "yes"], ["config", "--set-batch-size", "9"]],
         ids=["consent-set-yes", "config-set-batch-size"],
     )
-    def test_config_writes_are_serialized_and_time_out_with_exit_1(self, args):
+    def test_config_writes_are_serialized_and_time_out_with_exit_1(
+        self, monkeypatch, args
+    ):
+        monkeypatch.setattr(commands, "CONFIG_LOCK_TIMEOUT_SECONDS", 0.3)
         self.sb.write_config(config(consent="ask"))
         before = self.sb.config_path.read_bytes()
         self.sb.state_dir.mkdir(parents=True)
+        # flock conflicts between open file descriptions, so this process can hold the lock
+        # against its own in-process run.
         with open(self.sb.state_dir / "telemetry.config.lock", "w") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             started = time.monotonic()
-            res = self.sb.run(*args)
+            code, _, err = self.call(args)
             waited = time.monotonic() - started
-        assert res.code == 1, res
-        assert waited >= 4.0
+        assert code == 1, err
+        assert waited >= 0.3
         assert self.sb.config_path.read_bytes() == before

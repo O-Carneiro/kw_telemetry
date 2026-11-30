@@ -7,7 +7,7 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import (bl, d, eid, ex, fresh_rows, i, no_time, payload, post_json, post_recs,
+from conftest import (bl, d, eid, ex, fresh_rows, i, no_time, ns, payload, post_json, post_recs,
                       record, s, sink_app)
 
 pytestmark = pytest.mark.usefixtures("raw_times")
@@ -64,25 +64,10 @@ def test_by_measure_and_bucket_are_echoed(client):
                  "min": 10, "max": 10}])
 
 
-@pytest.mark.parametrize("params, prefix", [
-    pytest.param({}, "missing schema", id="nothing"),
-    pytest.param({"by": LABEL}, "missing schema", id="by-only"),
-    pytest.param({"kind": "executed"}, "missing schema", id="old-kind-parameter"),
-    pytest.param({"schema": "nope"}, "unknown schema", id="unknown-schema"),
-    pytest.param({"schema": "kw.executed"}, "unknown schema", id="not-a-body"),
-])
-def test_schema_is_required_and_must_exist(client, params, prefix):
+def test_schema_is_required_and_must_exist(client):
     post_recs(client, [ex()])
-    err(client, prefix, **params)
-
-
-def test_query_on_an_empty_database_is_400(client):
-    err(client, "unknown schema", schema="executed")
-
-
-def test_old_group_path_is_gone(client):
-    post_recs(client, [ex()])
-    assert client.get("/analysis/group", params={"kind": "executed"}).status_code == 404
+    err(client, "missing schema", by=LABEL)
+    err(client, "unknown schema", schema="nope")
 
 
 def test_schema_filters_and_missing_attribute_groups_as_null_last(client):
@@ -123,16 +108,6 @@ def test_values_are_returned_as_text(client):
     arrays = {v for v in got if v.startswith("[")}
     assert got - arrays == {"true", "false", "1.5", "7", "txt"}
     assert [json.loads(v) for v in arrays] == [["a", "b"]]
-
-
-def test_installs_ignore_null_and_empty_ids(client):
-    post_recs(client, [ex("g")], instance="a")
-    post_recs(client, [ex("g")], instance="")
-    p = payload([ex("g")])
-    p["resourceLogs"][0]["resource"]["attributes"].pop()  # drop service.instance.id
-    assert post_json(client, p).status_code == 200
-    assert ok(client, schema="executed", by=LABEL)["groups"] == [
-        {LABEL: "g", "records": 3, "installs": 1}]
 
 
 # --- measure ---
@@ -339,12 +314,20 @@ def test_install_labels_are_unchanged_by_a_restart_that_rekeys_duplicates(db_pat
 
 def test_no_real_install_id_in_any_response(client):
     secret = "secret-install-id-7f3a"
-    post_recs(client, [ex("a", t=MON, extra={"kw.x": s("v")})], instance=secret)
+    e = eid()
+    post_recs(client, [ex("a", t=MON, event_id=e, extra={"kw.x": s("v")}),
+                       record("other", e, {"kw.o": s("1")}, t=ns(MON))], instance=secret)
     texts = [query(client, schema="executed", **p).text for p in (
         {}, {"by": LABEL}, {"by": "kw.x,kw.event.kind", "measure": SECS},
         {"bucket": "install"}, {"bucket": "week,install"}, {"by": "service.instance.id"},
         {"by": f"{LABEL},nope"}, {"bucket": secret})]
-    texts.append(client.get("/analysis/query", params={"schema": secret}).text)
+    joined = ok(client, schema="executed", join="other", by="kw.o", bucket="week,install",
+                **{"from": "2026-11-16"})
+    assert joined["groups"] == [{"week": "2026-11-16", "install": "install 1", "kw.o": "1",
+                                 "records": 1, "installs": 1}]
+    texts += [json.dumps(joined)] + [client.get(path, params=params).text for path, params in (
+        ("/analysis/query", {"schema": secret}), ("/analysis/schemas", {}),
+        ("/analysis/schema/executed/attributes", {}))]
     assert all(secret not in t for t in texts)
     assert query(client, schema="executed", bucket="install").status_code == 200
 
@@ -352,28 +335,21 @@ def test_no_real_install_id_in_any_response(client):
 # --- name and bucket validation ---
 
 @pytest.mark.parametrize("params, prefix", [
-    pytest.param({"by": "kw.nope"}, "unknown attribute", id="by-unknown"),
+    # unknown attributes of another schema: test_query_filters.py::test_attribute_of_a_non_joined_schema_is_400
     pytest.param({"by": f"{LABEL},kw.nope"}, "unknown attribute", id="by-one-unknown"),
-    pytest.param({"measure": "kw.nope"}, "unknown attribute", id="measure-unknown"),
-    pytest.param({"by": "kw.timebox.tag"}, "unknown attribute", id="by-other-schema"),
-    pytest.param({"measure": "kw.timebox.tag"}, "unknown attribute", id="measure-other-schema"),
     pytest.param({"by": f"{LABEL},{LABEL}"}, None, id="by-duplicate"),
     pytest.param({"by": f"{LABEL},"}, None, id="by-empty-item"),
     pytest.param({"by": 'x"y'}, None, id="by-double-quote"),
-    pytest.param({"measure": 'x"y'}, None, id="measure-double-quote"),
-    pytest.param({"bucket": "day"}, "bucket", id="bucket-day"),
-    pytest.param({"bucket": "month"}, "bucket", id="bucket-unknown"),
-    pytest.param({"bucket": "WEEK"}, "bucket", id="bucket-case"),
-    pytest.param({"bucket": ""}, "bucket", id="bucket-empty"),
     pytest.param({"bucket": "week,week"}, "bucket", id="bucket-duplicate"),
     pytest.param({"bucket": "install,install"}, "bucket", id="bucket-install-duplicate"),
+    pytest.param({"bucket": ""}, "bucket", id="bucket-empty"),
+    pytest.param({"bucket": "WEEK"}, "bucket", id="bucket-case"),
     pytest.param({"bucket": "week,"}, "bucket", id="bucket-empty-item"),
     pytest.param({"bucket": "week,day"}, "bucket", id="bucket-one-bad-item"),
 ])
 def test_invalid_request_is_400_with_an_error_message(client, params, prefix):
     # present in the data, but a double quote is never allowed in a name
-    post_recs(client, [ex(extra={"a": s("1"), 'x"y': s("1")}),
-                       record("timebox", eid(), {"kw.timebox.tag": s("t")})])
+    post_recs(client, [ex(extra={"a": s("1"), 'x"y': s("1")})])
     err(client, prefix, schema="executed", **params)
 
 
@@ -407,16 +383,17 @@ RESERVED = ["week", "install", "records", "installs", "measured", "non_numeric",
             "min", "max", "key"]
 
 
-@pytest.mark.parametrize("name", RESERVED)
-def test_reserved_by_names_nest_the_values_under_key(client, name):
-    post_recs(client, [ex("a", extra={name: s("v1")}), ex("a", extra={name: s("v1")}),
-                       ex("b", extra={name: s("v2")})])
-    assert ok(client, schema="executed", by=f"{LABEL},{name}", measure=SECS) == response(
-        by=[LABEL, name], measure=SECS, keyed=True, groups=[
-            {"key": {LABEL: "a", name: "v1"}, "records": 2, "installs": 1, "measured": 2,
-             "non_numeric": 0, "sum": 20, "mean": 10, "min": 10, "max": 10},
-            {"key": {LABEL: "b", name: "v2"}, "records": 1, "installs": 1, "measured": 1,
-             "non_numeric": 0, "sum": 10, "mean": 10, "min": 10, "max": 10}])
+def test_reserved_by_names_nest_the_values_under_key(client):
+    post_recs(client, [ex("a", extra={n: s("v1") for n in RESERVED}),
+                       ex("a", extra={n: s("v1") for n in RESERVED}),
+                       ex("b", extra={n: s("v2") for n in RESERVED})])
+    for name in RESERVED:
+        assert ok(client, schema="executed", by=f"{LABEL},{name}", measure=SECS) == response(
+            by=[LABEL, name], measure=SECS, keyed=True, groups=[
+                {"key": {LABEL: "a", name: "v1"}, "records": 2, "installs": 1, "measured": 2,
+                 "non_numeric": 0, "sum": 20, "mean": 10, "min": 10, "max": 10},
+                {"key": {LABEL: "b", name: "v2"}, "records": 1, "installs": 1, "measured": 1,
+                 "non_numeric": 0, "sum": 10, "mean": 10, "min": 10, "max": 10}]), name
 
 
 def test_reserved_names_with_bucket_keep_bucket_keys_top_level_and_plain_names_are_not_keyed(client):

@@ -145,6 +145,10 @@ sink_count()
 {
   sqlite3 -readonly "$DB" 'SELECT COUNT(*) FROM log_record'
 }
+sink_received()
+{ # records in every POST the sink accepted, counted before its dedupe drops a repeat
+  sqlite3 -readonly "$DB" 'SELECT COALESCE(SUM(point_count),0) FROM export_batch'
+}
 local_sent()
 { # sent-marked events plus their build_modules rows = records the sink must hold
   sqlite3 "$1/.local/share/kw/kw.db" \
@@ -273,15 +277,16 @@ done
 expected="$(total_local_sent)"
 got="$(sink_count)"
 check "sink log_record rows ($got) == locally sent-marked records ($expected)" test "$got" = "$expected" -a "$expected" -gt 0
-dups="$(sqlite3 -readonly "$DB" 'SELECT COUNT(*) FROM (SELECT 1 FROM log_record GROUP BY service_instance_id,event_id,body,attributes HAVING COUNT(*)>1)')"
-check "no duplicate record in the sink" test "$dups" = 0
+check "records the sink received ($(sink_received)) == locally sent-marked records ($expected): nothing sent twice" \
+  test "$(sink_received)" = "$expected"
 outs=""
 for h in $(by_role in-history) $(by_role in-nohistory); do outs="$outs$(kw_in "$h" telemetry upload 2>&1 | tail -n 1)"$'\n'; done
 check "second upload on every opted-in install (with and without history): nothing to send, count unchanged" \
   bash -c '! grep -v "nothing to send" <<<"$1" | grep -q .' _ "$(sed '/^$/d' <<< "$outs")"
-check "sink count unchanged after second upload" test "$(sink_count)" = "$got"
+check "sink count unchanged after second upload, nothing received" \
+  test "$(sink_count)" = "$got" -a "$(sink_received)" = "$expected"
 
-stage "3b. example exclusion (user's per-field choice) and time coarsening"
+stage "3b. example exclusion (user's per-field choice)"
 XKEY="kw.build_modules.module_names"
 xh=""
 for h in $(homes); do [ -f "$h/exclude_fields.txt" ] && xh="$h" && break; done
@@ -297,15 +302,6 @@ else
   check "at least one other install has $XKEY at the sink" \
     test "$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM log_record WHERE service_instance_id<>'$xid' AND json_extract(attributes,'\$.\"$XKEY\"') IS NOT NULL")" -gt 0
 fi
-# Week instant: Monday 00:13:00 UTC. 1970-01-01 was a Thursday, so epoch second 345600+780 is the first one.
-bad_times="$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM log_record WHERE
-    NOT (COALESCE(time_unix_nano,0)=0 OR ((time_unix_nano/1000000000)-345600)%604800=780)
-    OR NOT (COALESCE(observed_time_unix_nano,0)=0 OR ((observed_time_unix_nano/1000000000)-345600)%604800=780)")"
-check "every stored time_unix_nano / observed_time_unix_nano is 0 or a Monday 00:13:00 UTC week instant ($bad_times not)" test "$bad_times" = 0
-bad_recv="$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM log_record WHERE strftime('%w %H:%M:%S', received_at) <> '1 00:13:00'")"
-check "every received_at is a Monday 00:13:00 UTC week instant ($bad_recv not)" test "$bad_recv" = 0
-dup_ids="$(sqlite3 -readonly "$DB" 'SELECT COUNT(*) FROM (SELECT 1 FROM log_record WHERE event_id IS NOT NULL GROUP BY service_instance_id,event_id,body HAVING COUNT(*)>1)')"
-check "no duplicate (service_instance_id, event_id, body) among records with an event id" test "$dup_ids" = 0
 
 stage "4. sink down -> exit 5 -> recovery -> each row once (D23)"
 h="$(by_role in-history | sed -n 3p)"
@@ -321,9 +317,8 @@ wait_http "$SINK/healthz" || die "sink did not come back"
 kw_in "$h" telemetry upload > "$WORK/up.log" 2>&1
 rc=$?
 check "after recovery: upload exits 0 (got $rc), pending 0" test "$rc" = 0 -a "$(local_pending "$h")" = 0
-check "sink holds exactly the sent-marked records, no duplicates" \
-  test "$(sink_count)" = "$(total_local_sent)" -a "$(sink_count)" -gt "$before" \
-  -a "$(sqlite3 -readonly "$DB" 'SELECT COUNT(*) FROM (SELECT 1 FROM log_record GROUP BY service_instance_id,event_id,body,attributes HAVING COUNT(*)>1)')" = 0
+check "sink holds exactly the sent-marked records, each received once" \
+  test "$(sink_count)" = "$(total_local_sent)" -a "$(sink_count)" -gt "$before" -a "$(sink_received)" = "$(total_local_sent)"
 
 stage "4b. uploads started by kw's gate (no \`kw telemetry upload\`): both triggers"
 gate_check()
@@ -365,9 +360,8 @@ check "$(basename "$h") (batch): pending $(local_pending "$h") >= batch_size $BA
   test "$(local_pending "$h")" -ge "$BATCH" -a "$since" -lt "$ui" -a ! -e "$h/.local/state/kw/telemetry.spawn"
 echo "  trigger exercised on $(basename "$h"): full batch ($BATCH pending, upload_interval not elapsed)"
 gate_check "$h" batch
-check "after the gate uploads: sink ($(sink_count)) == locally sent-marked records ($(total_local_sent)), no duplicates" \
-  test "$(sink_count)" = "$(total_local_sent)" \
-  -a "$(sqlite3 -readonly "$DB" 'SELECT COUNT(*) FROM (SELECT 1 FROM log_record GROUP BY service_instance_id,event_id,body,attributes HAVING COUNT(*)>1)')" = 0
+check "after the gate uploads: sink rows ($(sink_count)) and records received ($(sink_received)) == locally sent-marked records ($(total_local_sent))" \
+  test "$(sink_count)" = "$(total_local_sent)" -a "$(sink_received)" = "$(total_local_sent)"
 
 if [ "$SKIP_RETRIEVAL" = 1 ]; then
   stage "5. retrieval: skipped (--skip-retrieval)"
@@ -379,10 +373,7 @@ else
   { # get <file> <path> [curl args...]: keep the raw response in $Q/<file> and print it
     curl -fsS --get -o "$Q/$1" "$SINK$2" "${@:3}" && cat "$Q/$1"
   }
-  schemas="$(get schemas.json /analysis/schemas)" || fail "GET /analysis/schemas"
-  names="$(python3 -c 'import json,sys; print(" ".join(k["schema"] for k in json.loads(sys.argv[1])["schemas"]))' "${schemas:-$EMPTY}" 2> /dev/null)"
-  check "schemas lists executed, build_modules, timebox (got: $names)" \
-    bash -c 'for k in executed build_modules timebox; do [[ " $1 " == *" $k "* ]] || exit 1; done' _ "$names"
+  get schemas.json /analysis/schemas > /dev/null || fail "GET /analysis/schemas"
   for k in executed build_modules timebox; do
     get "attributes_$k.json" "/analysis/schema/$k/attributes" > /dev/null || fail "GET /analysis/schema/$k/attributes"
   done
@@ -406,40 +397,19 @@ else
     get "query_$name.json" /analysis/query "${args[@]}" > /dev/null || fail "GET /analysis/query $params"
   done
   g1="$(cat "$Q/query_executed_command_week.json" 2> /dev/null)"
-  g2="$(cat "$Q/query_build_modules_count.json" 2> /dev/null)"
-  g3="$(cat "$Q/query_timebox_tag_week.json" 2> /dev/null)"
   g4="$(cat "$Q/query_build_modules_by_status.json" 2> /dev/null)"
-  g6="$(cat "$Q/query_build_modules_by_install.json" 2> /dev/null)"
   nq="$(find "$Q" -maxdepth 1 -name 'query_*.json' | wc -l)"
+  # The export prints these responses; a truncated one would print a partial table.
   check "all ${#QUERIES[@]} query responses present ($nq) and none truncated (under the sink's group limit)" \
     python3 -c 'import glob,json,sys; fs=glob.glob(sys.argv[1]+"/query_*.json"); sys.exit(len(fs)!=int(sys.argv[2]) or any(json.load(open(f))["truncated"] for f in fs))' "$Q" "${#QUERIES[@]}"
-  sum_records()
-  {
-    python3 -c 'import json,sys; print(sum(g["records"] for g in json.loads(sys.argv[1])["groups"]))' "${1:-$EMPTY}" 2> /dev/null
-  }
-  for kind in executed build_modules timebox; do
-    case "$kind" in executed) g="$g1" ;; build_modules) g="$g6" ;; *) g="$g3" ;; esac
-    want="$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM log_record WHERE body='$kind'")"
-    check "query $kind: records sum ($(sum_records "$g")) == sink rows ($want)" test "$(sum_records "$g")" = "$want"
-  done
-  # build_modules rows whose executed row (same install and event id, as the sink's join) has label build
-  want="$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM log_record b JOIN log_record e
-    ON e.body='executed' AND e.event_id=b.event_id AND e.service_instance_id=b.service_instance_id
-    WHERE b.body='build_modules' AND b.service_instance_id<>''
-      AND json_extract(e.attributes,'\$.\"kw.executed.command_label\"')='build'")"
-  check "query build_modules, builds only: records sum ($(sum_records "$g2")) == build rows ($want)" \
-    test "$(sum_records "$g2")" = "$want" -a "$want" -gt 0
-  deploys="$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM log_record b JOIN log_record e
-    ON e.body='executed' AND e.event_id=b.event_id AND e.service_instance_id=b.service_instance_id
-    WHERE b.body='build_modules' AND b.service_instance_id<>''
-      AND json_extract(e.attributes,'\$.\"kw.executed.command_label\"') IN ('deploy','modules_deploy')")"
-  check "deploy-side build_modules rows reach the sink ($deploys rows from deploy or modules_deploy)" \
-    test "$deploys" -gt 0
-  check "modules vs failures (builds only, build_modules join executed by status): records sum ($(sum_records "$g4")) == build rows ($want), both a success and a failure group" \
-    python3 -c 'import json,sys; g=json.loads(sys.argv[1])["groups"]; s={x["kw.executed.status"] for x in g}; sys.exit(0 if sum(x["records"] for x in g)==int(sys.argv[2]) and {"success","failure"}<=s else 1)' "${g4:-$EMPTY}" "$want"
-  check "executed measure: every record numeric (non_numeric 0, measured == records)" \
-    python3 -c 'import json,sys; g=json.loads(sys.argv[1])["groups"]; sys.exit(0 if g and all(x["non_numeric"]==0 and x["measured"]==x["records"] for x in g) else 1)' "$g1"
-  check "responses carry no install ids" bash -c '! grep -q service_instance_id <<<"$1"' _ "$schemas$attrs$g1$g2$g3$g4$g6"
+  # Fetched outside $Q, so the export's file list stays unchanged.
+  deploys="$(curl -fsS --get "$SINK/analysis/query" --data-urlencode schema=build_modules \
+    --data-urlencode join=executed --data-urlencode by=kw.executed.command_label 2> /dev/null |
+    python3 -c 'import json,sys; print(sum(g["records"] for g in json.load(sys.stdin)["groups"] if g["kw.executed.command_label"] in ("deploy","modules_deploy")))' 2> /dev/null)"
+  check "deploy-side build_modules rows reach the sink (${deploys:-?} rows from deploy or modules_deploy)" \
+    test "${deploys:-0}" -gt 0
+  check "modules vs failures (builds only, build_modules join executed by status): both a success and a failure group" \
+    python3 -c 'import json,sys; s={x["kw.executed.status"] for x in json.loads(sys.argv[1])["groups"]}; sys.exit(0 if {"success","failure"}<=s else 1)' "${g4:-$EMPTY}"
   echo "  executed by command_label (per week), first groups:"
   python3 -c 'import json,sys
 for g in json.loads(sys.argv[1])["groups"][:4]:

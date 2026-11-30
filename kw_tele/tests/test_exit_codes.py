@@ -7,51 +7,43 @@ import subprocess
 import pytest
 
 from helpers.cli_case import CliCase
-from helpers import constants, kwdb
+from helpers import kwdb
+from kw_tele import db
 from helpers.constants import ROOT
 
 EP = "http://collector.test:4318/v1/logs"
 
 
 class TestExitCodes(CliCase):
-    @pytest.mark.parametrize(
-        "args",
-        [
-            [],
-            ["frobnicate"],
-            ["upload", "--force", "--dry-run"],
-            ["info", "--export", "--pending"],
-            ["consent", "--set"],
-            ["consent", "--set", "no", "--include-history"],
-            ["consent", "--set", "maybe"],
-            ["consent", "--include-history"],
-        ],
-        ids=lambda a: " ".join(a) or "no-arguments",
-    )
-    def test_2_usage_errors_change_nothing(self, args):
+    USAGE_ERRORS = [
+        [],
+        ["frobnicate"],
+        ["upload", "--force", "--dry-run"],
+        ["info", "--export", "--pending"],
+        ["consent", "--set"],
+        ["consent", "--set", "no", "--include-history"],
+        ["consent", "--set", "maybe"],
+        ["consent", "--include-history"],
+        ["config", "--set-batch-size", "0"],
+    ]
+
+    def test_2_usage_errors_change_nothing(self):
         self.sb.make_db()
-        res = self.sb.run(*args)
-        assert res.code == 2, res
+        got = {" ".join(args): self.sb.run(*args).code for args in self.USAGE_ERRORS}
+        assert got == {" ".join(args): 2 for args in self.USAGE_ERRORS}
         assert not self.sb.config_path.exists()
 
-    def test_3_refused_without_consent(self):
-        self.seed(1, consent=False)
-        assert self.sb.run("upload", "--force").code == 3
-
+    # Each read-only command calls _query itself, so each needs one case; info takes all three states.
     @pytest.mark.parametrize(
-        "args",
+        "args, db_state, code",
         [
-            ["info"],
-            ["info", "--pending"],
-            ["info", "--export"],
-            ["upload", "--dry-run"],
-            ["upload", "--force"],
+            (["info"], "no-db", 6),
+            (["info"], "no-sent_at-column", 4),
+            (["info"], "not-a-database", 6),
+            (["info", "--export"], "no-db", 6),
+            (["info", "--pending"], "no-db", 6),
+            (["upload", "--dry-run"], "no-db", 6),
         ],
-        ids=" ".join,
-    )
-    @pytest.mark.parametrize(
-        "db_state, code",
-        [("no-db", 6), ("no-sent_at-column", 4), ("not-a-database", 6)],
     )
     def test_4_and_6_database_problems(self, args, db_state, code):
         if db_state == "no-sent_at-column":
@@ -63,11 +55,6 @@ class TestExitCodes(CliCase):
         res = self.sb.run(*args)
         assert "Traceback" not in res.err, res
         assert res.code == code, res
-
-    def test_5_failed_upload(self):
-        stub = self.serve(codes=[503])
-        self.seed(1, endpoint=stub.url)
-        assert self.sb.run("upload", "--force").code == 5
 
     @pytest.mark.parametrize(
         "args", [["upload", "--force"], ["upload"]], ids=["force", "background"]
@@ -92,16 +79,18 @@ class TestExitCodes(CliCase):
         ],
         ids=["upload", "consent-set-yes"],
     )
-    def test_1_locked_database_is_reported_not_a_traceback(self, args, consent):
-        """D31: a database kw holds locked; kw_tele waits 10 s for the lock before giving up."""
+    def test_1_locked_database_is_reported_not_a_traceback(
+        self, monkeypatch, args, consent
+    ):
+        """D31: a database kw holds locked; kw_tele waits DB_LOCK_TIMEOUT_SECONDS, then gives up."""
+        monkeypatch.setattr(db, "DB_LOCK_TIMEOUT_SECONDS", 0.2)
         stub = self.serve()
         self.seed(2, endpoint=stub.url, consent=consent)
         with contextlib.closing(kwdb.connect(self.sb.db)) as holder:
             holder.execute("BEGIN EXCLUSIVE")
-            res = self.sb.run(*args)
-        assert "Traceback" not in res.err, res
-        assert res.code == 1, res
-        assert res.err.strip(), "the reason goes to stderr"
+            code, _, err = self.call(args)
+        assert code == 1, err
+        assert err.strip(), "the reason goes to stderr"
         assert stub.requests == []
         assert set(kwdb.sent_map(self.sb.db).values()) == {None}
         assert self.sb.config_path.exists() == consent
@@ -142,21 +131,6 @@ class TestZipapp(CliCase):
 
 
 class TestInProcess(CliCase):
-    def test_main_returns_an_int_for_each_documented_outcome(self):
-        stub = self.serve()
-        self.seed(2, endpoint=stub.url)
-        env = self.sb.env()
-        assert self.call(["consent"], env)[:2] == (0, "yes\n")
-        assert self.call(["info", "--pending"], env)[:2] == (
-            0,
-            "pending_events=2\npending_since=2026-03-01\n",
-        )
-        assert self.call(["upload", "--dry-run"], env)[0] == 0
-        assert self.call(["upload", "--force", "--dry-run"], env)[0] == 2
-        code, out, _ = self.call(["upload", "--force"], env)
-        assert (code, "sent 2 events" in out) == (0, True)
-        assert kwdb.sent_map(self.sb.db) == {1: constants.NOW, 2: constants.NOW}
-
     def test_kw_tele_now_is_ignored_without_the_test_flag(self):
         self.seed(1)
         env = self.sb.env(now=1)

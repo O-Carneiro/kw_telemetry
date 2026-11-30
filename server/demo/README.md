@@ -40,26 +40,26 @@ What it does:
    - Each MOCK build or deploy draws a module count from the install's profile (0 for the installs without
      a `.config`) and carries up to 5 fake names, so the names do not add up to the count. Real kw records
      the current `.config`'s module count and all its names.
-3. Checks: sink rows equal locally sent-marked records, no duplicates, second upload sends nothing
-   (with and without history); installs that never opted in get exit 3 from `kw telemetry upload`. The
-   install without history keeps its past events locally (`sent_at=-1`) and the sink holds exactly its
-   sent events (same rows, same event ids, none of the excluded ones). Sink stopped gives
-   `kw telemetry upload` exit 5, restarted gives exit 0 and each row stored once (D23). Also: the example
-   exclusion, every stored time is 0 or a week instant (Monday 00:13:00 UTC), and no duplicate
-   (install, event id, kind).
+3. Checks: sink rows equal locally sent-marked records, and so do the records the sink received (the sum
+   of `export_batch.point_count`, counted before the sink's dedupe drops a repeat), so a client that sent a
+   record twice fails; the second upload sends nothing (with and without history); installs that never
+   opted in get exit 3 from `kw telemetry upload`. The install without history keeps its past events
+   locally (`sent_at=-1`) and the sink holds exactly its sent events (same rows, same event ids, none of the
+   excluded ones). Sink stopped gives `kw telemetry upload` exit 5, restarted gives exit 0 and each record
+   received once (D23). Also: the example exclusion.
 4. Uploads started by kw's gate, never by `kw telemetry upload`, one install per trigger: time since the
    last send (`upload_interval` and `upload_backoff` set to 1 s) and a full batch (`batch_size` 3,
    `upload_interval` left at its default). A non-exempt command that records nothing (`kw backup -h`)
    starts each; the checks expect the spawn file, `last_status=ok`, nothing pending, and the install's sink
-   rows equal to its sent records, then the global equality again.
+   rows equal to its sent records, then the global equalities again.
 5. Retrieval through `GET /analysis/schemas`, `GET /analysis/schema/{schema}/attributes` and
    `GET /analysis/query` (schema, join, where, by, measure, bucket=week/install; no query may come back
    truncated; needs a sink that has these endpoints; skip with `--skip-retrieval`). The two module queries,
    `build_modules_count` and the modules-vs-status `build_modules_by_status`, join `executed` and keep
-   builds only (`where=kw.executed.command_label:build`); their record sums must equal the sink's
-   build_modules rows whose executed label is `build`, and the status query must show both a success and
-   a failure group. `build_modules_by_install` is unfiltered (builds and deploys) and must sum to all
-   build_modules rows.
+   builds only (`where=kw.executed.command_label:build`); the status query must show both a success and
+   a failure group. `build_modules_by_install` is unfiltered (builds and deploys), and the deploy-side
+   `build_modules` rows must reach the sink (a query by command label, outside the export). What the sink's
+   retrieval computes (sums, joins, measures, no install ids) is checked by the sink's unit tests, not here.
 6. With `--export DIR` (needs the retrieval stage), after all checks, writes into DIR:
    - each response twice: `<name>.raw.json`, the server's bytes unchanged, and `<name>.json`, the same
      JSON indented with the server's key order; names: `schemas`, `attributes_{executed,build_modules,timebox}`,

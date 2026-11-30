@@ -8,7 +8,7 @@ import math
 from helpers.cli_case import CliCase
 import pytest
 from helpers import constants, kwdb, otlp
-from kw_tele import commands
+from kw_tele import commands, transport
 from helpers.constants import NOW
 
 
@@ -241,13 +241,14 @@ class TestFailure(CliCase):
         ],
     )
     def test_each_failure_kind_exits_5_with_its_status_and_keeps_rows_pending(
-        self, codes, endpoint, status
+        self, monkeypatch, codes, endpoint, status
     ):
+        # In process, so the shortened socket timeout reaches the code; the stub hangs for 20 s.
+        monkeypatch.setattr(transport, "SOCKET_TIMEOUT", 0.5)
         stub = self.serve(codes=codes) if codes else None
         self.seed(2, endpoint=endpoint or stub.url)
-        res = self.sb.run("upload", "--force")
-        assert res.code == 5, res
-        assert "Traceback" not in res.err, res
+        code, _, err = self.call(["upload", "--force"])
+        assert code == 5, err
         state = self.sb.read_state()
         assert (state["last_status"], state["consecutive_failures"]) == (status, "1")
         assert kwdb.sent_map(self.sb.db) == {1: None, 2: None}

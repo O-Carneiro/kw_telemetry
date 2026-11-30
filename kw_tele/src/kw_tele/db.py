@@ -1,6 +1,8 @@
 import os
 import sqlite3
 
+DB_LOCK_TIMEOUT_SECONDS = 10
+
 
 class DbError(Exception):
     code: int
@@ -26,7 +28,7 @@ def connect(path):
     """Open kw.db, which kw owns: a missing file or missing event.sent_at is an error, never created."""
     if not os.path.exists(path):
         raise NoDb(f"kw database not found: {path}")
-    conn = sqlite3.connect(path, timeout=10)
+    conn = sqlite3.connect(path, timeout=DB_LOCK_TIMEOUT_SECONDS)
     conn.text_factory = _decode
     try:
         columns = [row[1] for row in conn.execute("PRAGMA table_info(event)")]
