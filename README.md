@@ -31,12 +31,11 @@ KW_TELE_PATH=../kw_telemetry/kw_tele ./setup.sh -i
 ```
 
 Without `KW_TELE_PATH`, `setup.sh` downloads the `kw_tele` file from this repository's latest release.
-**No release is published yet.** Until then the download fails, and setup warns and continues without
-`kw_tele`.
+If the download fails, setup warns and continues without `kw_tele`.
 
 ## Tests
 
-kw's telemetry tests run from the kw checkout. They need Linux, bash >= 4, sqlite3 and kw's own test
+kw's telemetry tests run from the kw checkout. They need Linux, bash, sqlite3 and kw's own test
 dependencies, including shunit2 (see kw's `documentation/content/tests.rst`):
 
 ```sh
