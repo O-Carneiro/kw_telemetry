@@ -14,35 +14,48 @@ sqlite3 "$H/.local/share/kw/kw.db" < "$kwrepo/database/kwdb.sql"
 sed "s#^endpoint=.*#endpoint=http://127.0.0.1:${COLLECTOR_PORT}/v1/logs#" \
   "$kwrepo/etc/telemetry.config" > "$H/.config/kw/telemetry.config"
 
-# Fake kernel tree plus a stub make, so the real build.sh path runs (including build_modules_record).
+# Fake kernel tree; stubs first on PATH for every kw call, so kw's real build/deploy/pomodoro paths run
+# without a kernel, a target machine or root (see stubs/). Tripwire stubs log to $H/tripwire.log.
 T="$H/linux"
-mkdir -p "$T"/{Documentation,arch,include,drivers,fs,init,ipc,kernel,lib,scripts}
+mkdir -p "$T"/{Documentation,arch/x86_64/boot,include,drivers,fs,init,ipc,kernel,lib,scripts}
 for f in COPYING CREDITS Kbuild MAINTAINERS Makefile README; do touch "$T/$f"; done
-printf '#!/bin/sh\nsleep 1\nexit 0\n' > "$H/stub/make"
-chmod +x "$H/stub/make"
+echo mock > "$T/arch/x86_64/boot/bzImage"
+for s in make ssh rsync scp sleep; do cp "$SHOW/demo/stubs/$s" "$H/stub/$s"; done
+real_date="$(command -v date)"
+[ -n "$real_date" ] && [ "${real_date#"$H/stub/"}" = "$real_date" ] || {
+  echo "install $i: no host date outside $H/stub" >&2; exit 1
+}
+sed "s|@REAL_DATE@|$real_date|g" "$SHOW/demo/stubs/date" > "$H/stub/date"
+for s in sudo kernel-install update-grub grub-mkconfig grub2-mkconfig grub-reboot update-initramfs dracut \
+  mkinitcpio reboot bootctl mount tune2fs ssh-copy-id ssh-keygen lzop pv notify-send paplay; do
+  sed "s|@TRIPWIRE_LOG@|$H/tripwire.log|g" "$SHOW/demo/stubs/tripwire" > "$H/stub/$s"
+done
+chmod +x "$H"/stub/*
+echo "deploy_default_compression=gzip" > "$H/.config/kw/deploy.config"
 : > "$H/mock.log"
 
 kw_env()
 {
   env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
-    HOME="$H" KW_TELE_CONFIG="$H/.config/kw/telemetry.config" \
+    HOME="$H" KW_TELE_CONFIG="$H/.config/kw/telemetry.config" XDG_CONFIG_DIRS="$H/xdg" \
     KW_DATA_DIR="$H/.local/share/kw" KW_STATE_DIR="$H/.local/state/kw" \
     PATH="$H/stub:$H/bin:$PATH" "$@"
 }
 
-# MOCK: back-dated history through kw's own insert views (real kw cannot record past events).
-python3 "$SHOW/demo/mockdata.py" "$i" "$n" "${SEED:-42}" 2> "$H/profile.txt" |
-  sqlite3 "$H/.local/share/kw/kw.db" >> "$H/mock.log" 2>&1
+for c in ssh rsync scp make date sleep; do
+  [ "$(kw_env sh -c "command -v $c")" = "$H/stub/$c" ] || {
+    echo "install $i: $c does not resolve to $H/stub/$c" >&2; exit 1
+  }
+done
 
-# REAL kw commands (stamped with today): one build with m modules in .config, one pomodoro.
-if [ "$i" -ne 1 ] && [ "$i" -ne 2 ]; then
-  m=$((5 + (i * 37) % 60))
-  for k in $(seq "$m"); do echo "CONFIG_MOCK_$k=m"; done > "$T/.config"
-  echo "CONFIG_BUILTIN=y" >> "$T/.config"
-fi
-(cd "$T" && kw_env kw build > "$H/real_build.log" 2>&1)
-kw_env kw pomodoro -t 1s -g real-demo > "$H/real_pomo.log" 2>&1
-sleep 1.5
+# MOCK history, written by real kw calls on a fake clock (stub date) with stub make/ssh/rsync/scp.
+python3 "$SHOW/demo/mockdata.py" "$i" "$n" "${SEED:-42}" > "$H/plan.jsonl" 2> "$H/profile.txt" || {
+  echo "install $i: mockdata.py failed" >&2; exit 1
+}
+kw_env env TZ=UTC LC_ALL=C KW_FAKE_CLOCK="$H/fake_clock" \
+  python3 "$SHOW/demo/seed.py" "$H" "$H/plan.jsonl" >> "$H/mock.log" 2>&1 || {
+  echo "install $i: seeding failed (see $H/mock.log)" >&2; exit 1
+}
 
 role=in-history
 if [ "$i" -ge $((n - 3)) ]; then

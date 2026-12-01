@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end demo: real kw + real kw_tele -> real collector -> real sink -> retrieval API.
-# The usage data is MOCK (seeded, back-dated); see demo/README.md.
+# The usage data is MOCK (seeded plans run through real kw on a fake clock); see demo/README.md.
 # usage: demo/run.sh [-n INSTALLS] [--skip-retrieval] [--keep] [--export DIR]
 # env:   SINK_PORT, COLLECTOR_PORT (default: first free port at or above 18000 / 14318), SEED (42),
 #        KW_REPO (kworkflow checkout on branch telemetry; default: ../../kworkflow from server/)
@@ -84,6 +84,8 @@ COLLECTOR_PORT="${COLLECTOR_PORT:-$(free_port 14318)}"
 [ "$SINK_PORT" != "$COLLECTOR_PORT" ] || COLLECTOR_PORT="$(free_port $((COLLECTOR_PORT + 1)))"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/kwdemo.XXXXXX")"
+# kw dates events in local time; the UTC day can be the earlier one, so take the smaller.
+RUN_DAY="$(printf '%s\n' "$(date +%F)" "$(date -u +%F)" | sort | head -n 1)"
 DB="$WORK/data/telemetry.db"
 SINK="http://127.0.0.1:$SINK_PORT"
 export SHOW KW_REPO WORK COLLECTOR_PORT SEED="${SEED:-42}"
@@ -137,7 +139,7 @@ kw_in()
   local h="$1"
   shift
   env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
-    HOME="$h" KW_TELE_CONFIG="$h/.config/kw/telemetry.config" \
+    HOME="$h" KW_TELE_CONFIG="$h/.config/kw/telemetry.config" XDG_CONFIG_DIRS="$h/xdg" \
     KW_DATA_DIR="$h/.local/share/kw" KW_STATE_DIR="$h/.local/state/kw" \
     PATH="$h/stub:$h/bin:$PATH" kw "$@"
 }
@@ -242,10 +244,59 @@ wait_ready() { # sink /healthz up and the collector forwards an empty OTLP logs 
 }
 wait_ready || ready_fail "stack not ready after 90 s (sink $SINK, collector port $COLLECTOR_PORT)"
 
-stage "2. build kw_tele, create $N isolated installs (MOCK history + real kw build/pomodoro)"
+stage "2. build kw_tele, create $N isolated installs (MOCK history: real kw calls on a fake clock, stub make/ssh/rsync/scp)"
 bash "$SHOW/../kw_tele/build.sh" "$WORK/bin/kw_tele" || die "kw_tele build failed"
 seq 0 $((N - 1)) | xargs -P 8 -I{} "$SHOW/demo/install.sh" {} "$N"
 echo "  installs: $(homes | wc -l)"
+seed_mismatches()
+{ # seed_mismatches <home...>: "<mismatches> <events> <first mismatch>"
+  python3 -I - "$@" << 'PY'
+import json, os, sqlite3, sys
+bad, total, first = 0, 0, ""
+def miss(home, i, what):
+    global bad, first
+    bad += 1
+    first = first or f"{os.path.basename(home)} event {i}: {what}"
+for home in sys.argv[1:]:
+    plan_path = os.path.join(home, "plan.jsonl")
+    if not os.path.isfile(plan_path):
+        miss(home, 0, "no plan.jsonl")
+        continue
+    with open(plan_path) as f:
+        plan = [json.loads(l) for l in f if l.strip()]
+    db = sqlite3.connect(f"file:{home}/.local/share/kw/kw.db?mode=ro", uri=True)
+    for i, p in enumerate(plan, 1):
+        total += 1
+        ev = db.execute("SELECT date, time FROM event WHERE id=?", (i,)).fetchone()
+        if ev is None:
+            miss(home, i, "no event row"); continue
+        got, want = {"date": ev[0], "time": ev[1]}, {"date": p["date"], "time": p["time"]}
+        if p["kind"] == "pomodoro":
+            r = db.execute("SELECT t.duration, g.name FROM timebox t JOIN tag g ON g.id=t.tag_id"
+                           " WHERE t.id=?", (i,)).fetchone()
+            got.update(zip(("secs", "tag"), r or (None, None)))
+            want.update(secs=p["secs"], tag=p["tag"])
+        else:
+            r = db.execute("SELECT c.name, s.name, x.elapsed_time_in_secs, b.module_count, b.module_names"
+                           " FROM executed x JOIN command_label c ON c.id=x.command_label_id"
+                           " JOIN status s ON s.id=x.status_id LEFT JOIN build_modules b ON b.id=x.id"
+                           " WHERE x.id=?", (i,)).fetchone()
+            got.update(zip(("kind", "status", "secs"), (r or (None,) * 3)[:3]))
+            want.update(kind=p["kind"], status=p["status"], secs=p["secs"])
+            if p["kind"] in ("build", "deploy", "modules_deploy"):
+                got.update(zip(("count", "names"), (r or (None,) * 5)[3:]))
+                want.update(count=len(p["modules"]),
+                            names=",".join(sorted(n.upper() for n in p["modules"])))
+        diff = {k: (got.get(k), v) for k, v in want.items() if got.get(k) != v}
+        if diff:
+            miss(home, i, f"{p['kind']} (got, want) {str(diff)[:200]}")
+print(bad, total, first)
+PY
+}
+# Python's sorted() matches kw's `sort` only because seeding runs kw under LC_ALL=C (byte order).
+read -r seed_bad seed_total seed_first <<< "$(seed_mismatches $(homes))"
+check "seeding: every install's plan.jsonl line i == its kw.db event i (${seed_bad:-?} of ${seed_total:-?} differ${seed_first:+; first: $seed_first})" \
+  test "${seed_bad:-x}" = 0 -a "${seed_total:-0}" -gt 0
 
 stage "3. collection and storage"
 for h in $(by_role never); do
@@ -285,6 +336,13 @@ check "second upload on every opted-in install (with and without history): nothi
   bash -c '! grep -v "nothing to send" <<<"$1" | grep -q .' _ "$(sed '/^$/d' <<< "$outs")"
 check "sink count unchanged after second upload, nothing received" \
   test "$(sink_count)" = "$got" -a "$(sink_received)" = "$expected"
+read -r mod_rows mod_bad <<< "$(sqlite3 -readonly -separator ' ' "$DB" "
+  WITH m AS (SELECT json_extract(attributes,'\$.\"kw.build_modules.module_count\"') AS c,
+                    json_extract(attributes,'\$.\"kw.build_modules.module_names\"') AS n
+             FROM log_record WHERE body='build_modules')
+  SELECT COUNT(*), COALESCE(SUM(CAST(c AS INTEGER) IS NOT length(n) - length(replace(n,',','')) + 1),0) FROM m WHERE n <> ''")"
+check "sink build_modules records with module names ($mod_rows): module_count == number of names in all but $mod_bad" \
+  test "${mod_bad:-x}" = 0 -a "${mod_rows:-0}" -gt 0
 
 stage "3b. example exclusion (user's per-field choice)"
 XKEY="kw.build_modules.module_names"
@@ -362,6 +420,18 @@ echo "  trigger exercised on $(basename "$h"): full batch ($BATCH pending, uploa
 gate_check "$h" batch
 check "after the gate uploads: sink rows ($(sink_count)) and records received ($(sink_received)) == locally sent-marked records ($(total_local_sent))" \
   test "$(sink_count)" = "$(total_local_sent)" -a "$(sink_received)" = "$(total_local_sent)"
+late=0 leaked=0 leak_at=""
+for h in $(homes); do
+  np="$(grep -c . "$h/plan.jsonl" 2> /dev/null)"
+  read -r n l <<< "$(sqlite3 -readonly -separator ' ' "$h/.local/share/kw/kw.db" \
+    "SELECT COUNT(*), COALESCE(SUM(date < '$RUN_DAY'),0) FROM event WHERE id > ${np:-0}")"
+  late=$((late + ${n:-0}))
+  [ "${l:-1}" = 0 ] || { leaked=$((leaked + ${l:-1})); leak_at="${leak_at:-$(basename "$h")}"; }
+done
+check "events after seeding ($late) are all dated on or after the run's start day $RUN_DAY, no fake clock left ($leaked not${leak_at:+, first in $leak_at})" \
+  test "$leaked" = 0 -a "$late" -gt 0
+trips="$(for t in "$WORK"/homes/h*/tripwire.log; do [ -e "$t" ] && echo "$(basename "$(dirname "$t")"): $(sort -u "$t" | paste -sd, -)"; done | paste -sd';' -)"
+check "no install ran a tripwire stub${trips:+ ($trips)}" test -z "$trips"
 
 if [ "$SKIP_RETRIEVAL" = 1 ]; then
   stage "5. retrieval: skipped (--skip-retrieval)"
@@ -478,7 +548,7 @@ for f in sorted(os.listdir(src)):
 PY
 )" || fail "export: JSON/CSV files"
   {
-    echo "MOCK DATA: seeded, back-dated usage from demo/mockdata.py plus real kw commands in simulated installs; it says nothing about real kw users."
+    echo "MOCK DATA: seeded usage planned by demo/mockdata.py and written by real kw calls (demo/seed.py, fake clock, stub make/ssh/rsync/scp) in simulated installs; it says nothing about real kw users."
     echo "date_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "files: <name>.raw.json = the server's response bytes unchanged; <name>.json = the same, indented (key order as served); <name>.csv = one row per group"
     echo "kworkflow: $(rev "$KW_REPO")"
