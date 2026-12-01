@@ -1,5 +1,0 @@
-#!/bin/sh
-# Demo tripwire: installed under the names of commands kw must never run in the demo. install.sh replaces
-# @TRIPWIRE_LOG@ with $H/tripwire.log, so a changed or unset HOME cannot hide a run.
-echo "$(basename "$0") $*" >> "@TRIPWIRE_LOG@"
-exit 1

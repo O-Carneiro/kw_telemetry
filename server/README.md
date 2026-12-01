@@ -7,13 +7,12 @@ FastAPI sink that stores records in SQLite. The client is `kw_tele` (`../kw_tele
 kw_tele --OTLP/JSON over HTTP--> collector :4318 --OTLP/JSON--> sink :8000 --> data/telemetry.db
 ```
 
-## Run the whole thing
+## Run
 
-```sh
-demo/run.sh      # see demo/README.md; MOCK usage data, real kw, kw_tele, collector and sink
-```
+The end-to-end validation (MOCK users, real kw, kw_tele, collector and sink) lives in the monograph
+repository: [`validacao/run.sh` in tcc-public](https://github.com/O-Carneiro/tcc-public/tree/main/validacao).
 
-To start only the servers:
+To start the servers:
 
 ```sh
 mkdir -p data
@@ -90,6 +89,5 @@ Client tests: `../kw_tele/README.md`.
 |---|---|
 | `collector/` | collector config (no filter) |
 | `sink/` | FastAPI app, Dockerfile, tests |
-| `demo/` | end-to-end demo script and mock data |
 | `docker-compose.yml` | collector + sink |
 | `data/` | `telemetry.db` (bind mount, git-ignored) |

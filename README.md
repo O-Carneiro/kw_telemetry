@@ -12,9 +12,9 @@ kw --spawns--> kw_tele --OTLP/JSON over HTTP--> collector --> sink (SQLite)
 | path | what |
 |---|---|
 | `kw_tele/` | `kw_tele`, the uploader kw starts: reads kw's local database and sends the consented records ([README](kw_tele/README.md)) |
-| `server/` | OpenTelemetry Collector config, the FastAPI sink, the end-to-end demo ([README](server/README.md), [demo](server/demo/README.md)) |
+| `server/` | OpenTelemetry Collector config and the FastAPI sink ([README](server/README.md)) |
 
-The kw tests and the demo need a kw checkout on the `telemetry` branch next to this one:
+The kw tests need a kw checkout on the `telemetry` branch next to this one:
 
 ```sh
 git clone https://github.com/O-Carneiro/kw_telemetry
@@ -57,10 +57,9 @@ kw_tele and the sink, from this repository:
     .venv/bin/python -m pytest -q )
 ```
 
-End-to-end demo (mock usage data, the real kw, kw_tele, collector and sink): `server/demo/run.sh`. It needs
-Linux (kw), Docker with compose, sqlite3 and python3; see [server/demo/README.md](server/demo/README.md). It
-finds kw through `KW_REPO`, by default `../kworkflow` next to this repository (as in the TCC repository,
-where both are submodules side by side); otherwise run `KW_REPO=<kw checkout> server/demo/run.sh`.
+The end-to-end validation (MOCK users, the real kw, kw_tele, collector and sink) lives in the monograph
+repository, which holds this repository and kw as submodules:
+[`validacao/run.sh` in tcc-public](https://github.com/O-Carneiro/tcc-public/tree/main/validacao).
 
 This is the code of a capstone project (MAC0499, IME-USP).
 
