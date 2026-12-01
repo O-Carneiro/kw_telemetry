@@ -33,12 +33,13 @@ What it does:
      without history, then runs `kw build`; with no upload state yet, kw's gate starts a background
      upload, and the script waits for it (lock free, at most 95 s) before its own `kw telemetry upload`.
      The check on it is that it finished with `last_status=ok`; the build's event may go in either upload.
-   - MOCK module names come from a pool `MOD_1`..`MOD_60`; 5 of them, drawn from SEED and the same in every
-     install, are failure-prone. A MOCK build fails with probability 0.60 if its names include one, else
-     0.03; as in real kw, a failed build is still recorded with status `failure`, a module count and names,
-     and the full runtime. This link is injected on purpose so the per-module failure query has a known
-     answer; it says nothing about real kw. The set depends only on SEED: each install's `profile.txt`
-     (kept only with `--keep`) prints it, and so does `mockdata.py <idx> <N> <SEED>` on stderr.
+   - MOCK module names come from a pool of 60 silly names made from real Linux module names (`butterfs`,
+     `kvm_pickle`, ...); 5 of them, drawn from SEED and the same in every install, are failure-prone. A
+     MOCK build fails with probability 0.60 if its names include one, else 0.03; as in real kw, a failed
+     build is still recorded with status `failure`, a module count and names, and the full runtime. This
+     link is injected on purpose so the per-module failure query has a known answer; it says nothing about
+     real kw. The set depends only on SEED: each install's `profile.txt` (kept only with `--keep`) prints it
+     by name, and so does `mockdata.py <idx> <N> <SEED>` on stderr.
    - MOCK `deploy` and `modules_deploy` runs (failure 0.40 with a failure-prone module, else 0.02) also go
      through `build_modules_report`, as in real kw. `list` and `uninstall` (8% failures) go through
      `statistics_report` (an executed record only).

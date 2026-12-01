@@ -4,7 +4,7 @@ real insert views/triggers (build_modules_report, statistics_report, pomodoro_re
 build, deploy and modules_deploy go through build_modules_report; list and uninstall through
 statistics_report. All values are random (seeded) and say nothing about real kw users. The record shapes
 (build_modules, executed, timebox) are a demonstration of the pipeline, not a choice of which data kw collects.
-Module names come from a pool MOD_1..MOD_60. A fixed set of 5 of them, drawn from the seed alone and the same in
+Module names come from a pool of 60 (NAMES). A fixed set of 5 of them, drawn from the seed alone and the same in
 every install, is "failure-prone": a build or deploy whose names include one fails more often. This
 module<->failure link is injected on purpose, so the demo's per-module failure query has a known answer; it
 says nothing about real kw.
@@ -17,6 +17,15 @@ seed = int(sys.argv[3]) if len(sys.argv) > 3 else 42
 rng = random.Random(seed * 1000 + idx)
 today = datetime.date.today()
 POOL = range(1, 61)
+# Real Linux module names with a silly twist, mock only; index k of POOL is NAMES[k - 1].
+NAMES = [
+    "e1000eel", "butterfs", "nougateau", "iwlwaffle", "snd_hda_otter", "ext4ox", "xfox", "kvm_pickle", "amdgnu", "i915_tuna",
+    "usb_porridge", "bluetoothfish", "btusbadger", "cfg80211_cod", "macncheese80211", "r8169_radish", "igbagel", "ixgbeetle", "nvmelon", "ahcicada",
+    "uvcvideowl", "hid_gerbil", "xhci_hcdonut", "nf_tapas", "vfatcat", "fusilli", "overloaf", "loopard", "dm_crepe", "wireguava",
+    "tuntuna", "bridgehog", "veth_vole", "zramen", "squashfrog", "cifish", "nfsnail", "ath9kitten", "rtw88_rabbit", "mt7921emu",
+    "snd_usb_avocado", "joydove", "psmoose", "thinkpad_apricot", "cdc_eaglet", "ftdi_sushi", "cp210yak", "ch341_cheetah", "v4lasagna", "videobuf2_buffalo",
+    "drm_kms_kebab", "ttm_tamale", "i2c_i801_iguana", "lm75_llama", "coretempura", "k10tempeh", "sr_mousse", "sg_squid", "mei_meatball", "binfmt_muffin",
+]
 # A separate Random so the set is the same in every install and the per-install rng is not consumed.
 PRONE = set(random.Random(seed).sample(POOL, 5))
 P_FAIL_BUILD_PRONE, P_FAIL_BUILD = 0.60, 0.03
@@ -60,7 +69,7 @@ def draw_modules(cnt):
     return sorted(rng.sample(POOL, min(cnt, 5))) if cnt else []
 
 def names(mods):
-    return ",".join("MOD_%d" % m for m in mods)
+    return ",".join(sorted(NAMES[m - 1] for m in mods))
 
 def status(mods, p_prone, p_other):
     return "failure" if rng.random() < (p_prone if PRONE.intersection(mods) else p_other) else "success"
@@ -92,4 +101,4 @@ if pomo_tag:
     for _ in range(rng.randint(2, 9)):
         out.append(f"INSERT INTO pomodoro_report (tag_name,date,time,duration,description) VALUES ('{pomo_tag}','{day()}','{hms()}',{rng.choice([900, 1500, 1800])},'mock');")
 print("\n".join(out))
-print(f"idx={idx} group={grp} builds={nb} other={[o[0] for o in other]} pomo={pomo_tag} weeks={weeks_active} join_day={join_day} failure_prone={sorted(PRONE)}", file=sys.stderr)
+print(f"idx={idx} group={grp} builds={nb} other={[o[0] for o in other]} pomo={pomo_tag} weeks={weeks_active} join_day={join_day} failure_prone={[NAMES[m - 1] for m in sorted(PRONE)]}", file=sys.stderr)
