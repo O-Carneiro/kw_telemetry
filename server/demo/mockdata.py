@@ -4,6 +4,10 @@ real insert views/triggers (build_modules_report, statistics_report, pomodoro_re
 build, deploy and modules_deploy go through build_modules_report; list and uninstall through
 statistics_report. All values are random (seeded) and say nothing about real kw users. The record shapes
 (build_modules, executed, timebox) are a demonstration of the pipeline, not a choice of which data kw collects.
+Module names come from a pool MOD_1..MOD_60. A fixed set of 5 of them, drawn from the seed alone and the same in
+every install, is "failure-prone": a build or deploy whose names include one fails more often. This
+module<->failure link is injected on purpose, so the demo's per-module failure query has a known answer; it
+says nothing about real kw.
 usage: mockdata.py <idx> <N> [seed]   -> SQL on stdout; profile summary on stderr
 """
 import datetime, random, sys
@@ -12,6 +16,12 @@ idx, n = int(sys.argv[1]), int(sys.argv[2])
 seed = int(sys.argv[3]) if len(sys.argv) > 3 else 42
 rng = random.Random(seed * 1000 + idx)
 today = datetime.date.today()
+POOL = range(1, 61)
+# A separate Random so the set is the same in every install and the per-install rng is not consumed.
+PRONE = set(random.Random(seed).sample(POOL, 5))
+P_FAIL_BUILD_PRONE, P_FAIL_BUILD = 0.60, 0.03
+P_FAIL_DEPLOY_PRONE, P_FAIL_DEPLOY = 0.40, 0.02
+P_FAIL_STATS = 0.08
 
 grp = idx % 3                       # 0 heavy builder, 1 light config, 2 mixed
 if idx in (1, 2):
@@ -46,8 +56,14 @@ def day():
 def hms():
     return "%02d:%02d:%02d" % (rng.randint(8, 22), rng.randint(0, 59), rng.randint(0, 59))
 
-def names(cnt):
-    return ",".join(sorted("MOD_%d" % m for m in rng.sample(range(1, 901), min(cnt, 5)))) if cnt else ""
+def draw_modules(cnt):
+    return sorted(rng.sample(POOL, min(cnt, 5))) if cnt else []
+
+def names(mods):
+    return ",".join("MOD_%d" % m for m in mods)
+
+def status(mods, p_prone, p_other):
+    return "failure" if rng.random() < (p_prone if PRONE.intersection(mods) else p_other) else "success"
 
 def build_modules_row(label, st, secs, cnt, mod_names):
     return ("INSERT INTO build_modules_report (label_name,status,date,time,elapsed_time_in_secs,module_count,module_names) "
@@ -59,19 +75,21 @@ for _ in range(nb):
     cnt = modules()
     secs = max(1, int(rng.lognormvariate(0, 0.35) * (60 + cnt * 1.1)))
     # As real kw: a failed build still records its .config modules and the full runtime.
-    st = "failure" if rng.random() < 0.12 else "success"
-    out.append(build_modules_row("build", st, secs, cnt, names(cnt)))
+    mods = draw_modules(cnt)
+    out.append(build_modules_row("build", status(mods, P_FAIL_BUILD_PRONE, P_FAIL_BUILD), secs, cnt, names(mods)))
 for label, mean, runs in other:
     for _ in range(runs):
-        st = "failure" if rng.random() < 0.08 else "success"
         if label in ("deploy", "modules_deploy"):
             secs = max(0, int(rng.expovariate(1 / mean)))
             cnt = modules()
-            out.append(build_modules_row(label, st, secs, cnt, names(cnt)))
+            mods = draw_modules(cnt)
+            st = status(mods, P_FAIL_DEPLOY_PRONE, P_FAIL_DEPLOY)
+            out.append(build_modules_row(label, st, secs, cnt, names(mods)))
         else:
+            st = "failure" if rng.random() < P_FAIL_STATS else "success"
             out.append(f"INSERT INTO statistics_report (label_name,status,date,time,elapsed_time_in_secs) VALUES ('{label}','{st}','{day()}','{hms()}',{max(0, int(rng.expovariate(1 / mean)))});")
 if pomo_tag:
     for _ in range(rng.randint(2, 9)):
         out.append(f"INSERT INTO pomodoro_report (tag_name,date,time,duration,description) VALUES ('{pomo_tag}','{day()}','{hms()}',{rng.choice([900, 1500, 1800])},'mock');")
 print("\n".join(out))
-print(f"idx={idx} group={grp} builds={nb} other={[o[0] for o in other]} pomo={pomo_tag} weeks={weeks_active} join_day={join_day}", file=sys.stderr)
+print(f"idx={idx} group={grp} builds={nb} other={[o[0] for o in other]} pomo={pomo_tag} weeks={weeks_active} join_day={join_day} failure_prone={sorted(PRONE)}", file=sys.stderr)

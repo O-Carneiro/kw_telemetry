@@ -389,6 +389,7 @@ else
     "build_modules_by_status schema=build_modules join=executed by=kw.executed.status measure=kw.build_modules.module_count where=kw.executed.command_label:build"
     "executed_by_install schema=executed bucket=install"
     "build_modules_by_install schema=build_modules bucket=install"
+    "build_modules_names_by_status schema=build_modules join=executed by=kw.build_modules.module_names,kw.executed.status where=kw.executed.command_label:build"
   )
   for q in "${QUERIES[@]}"; do
     read -r name params <<< "$q"

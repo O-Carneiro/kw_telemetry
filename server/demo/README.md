@@ -33,10 +33,15 @@ What it does:
      without history, then runs `kw build`; with no upload state yet, kw's gate starts a background
      upload, and the script waits for it (lock free, at most 95 s) before its own `kw telemetry upload`.
      The check on it is that it finished with `last_status=ok`; the build's event may go in either upload.
-   - MOCK builds fail about 12% of the time and, as in real kw, a failed build is still recorded with
-     status `failure`, a module count and names, and the full runtime.
-   - MOCK `deploy` and `modules_deploy` runs (about 8% failures) also go through `build_modules_report`, as
-     in real kw. `list` and `uninstall` go through `statistics_report` (an executed record only).
+   - MOCK module names come from a pool `MOD_1`..`MOD_60`; 5 of them, drawn from SEED and the same in every
+     install, are failure-prone. A MOCK build fails with probability 0.60 if its names include one, else
+     0.03; as in real kw, a failed build is still recorded with status `failure`, a module count and names,
+     and the full runtime. This link is injected on purpose so the per-module failure query has a known
+     answer; it says nothing about real kw. The set depends only on SEED: each install's `profile.txt`
+     (kept only with `--keep`) prints it, and so does `mockdata.py <idx> <N> <SEED>` on stderr.
+   - MOCK `deploy` and `modules_deploy` runs (failure 0.40 with a failure-prone module, else 0.02) also go
+     through `build_modules_report`, as in real kw. `list` and `uninstall` (8% failures) go through
+     `statistics_report` (an executed record only).
    - Each MOCK build or deploy draws a module count from the install's profile (0 for the installs without
      a `.config`) and carries up to 5 fake names, so the names do not add up to the count. Real kw records
      the current `.config`'s module count and all its names.
@@ -54,12 +59,18 @@ What it does:
    rows equal to its sent records, then the global equalities again.
 5. Retrieval through `GET /analysis/schemas`, `GET /analysis/schema/{schema}/attributes` and
    `GET /analysis/query` (schema, join, where, by, measure, bucket=week/install; no query may come back
-   truncated; needs a sink that has these endpoints; skip with `--skip-retrieval`). The two module queries,
-   `build_modules_count` and the modules-vs-status `build_modules_by_status`, join `executed` and keep
-   builds only (`where=kw.executed.command_label:build`); the status query must show both a success and
-   a failure group. `build_modules_by_install` is unfiltered (builds and deploys), and the deploy-side
-   `build_modules` rows must reach the sink (a query by command label, outside the export). What the sink's
-   retrieval computes (sums, joins, measures, no install ids) is checked by the sink's unit tests, not here.
+   truncated; needs a sink that has these endpoints; skip with `--skip-retrieval`). The module queries,
+   `build_modules_count`, the modules-vs-status `build_modules_by_status` and
+   `build_modules_names_by_status` (by module names and status, for the injected module-failure link), join
+   `executed` and keep builds only (`where=kw.executed.command_label:build`); the status query must show
+   both a success and a failure group. `build_modules_names_by_status` groups by the whole comma-joined
+   name list (one group per distinct list), so per-module counts come from splitting the list after the
+   export, outside the sink. It gives about one group per build with names: under the sink's 1000-group
+   limit the default `-n 30` fits, but above roughly `-n 80` that response comes back truncated and the
+   "none truncated" check fails. `build_modules_by_install` is unfiltered (builds and deploys), and the
+   deploy-side `build_modules` rows must reach the sink (a query by command label, outside the export).
+   What the sink's retrieval computes (sums, joins, measures, no install ids) is checked by the sink's unit
+   tests, not here.
 6. With `--export DIR` (needs the retrieval stage), after all checks, writes into DIR:
    - each response twice: `<name>.raw.json`, the server's bytes unchanged, and `<name>.json`, the same
      JSON indented with the server's key order; names: `schemas`, `attributes_{executed,build_modules,timebox}`,
@@ -67,9 +78,9 @@ What it does:
    - one CSV per response with a header row: `schemas.csv` (schema, records, installs),
      `attributes_<schema>.csv` (name, records), and for the queries `executed_command_week.csv`,
      `build_modules_count.csv`, `timebox_tag_week.csv`, `build_modules_by_status.csv`,
-     `executed_by_install.csv`, `build_modules_by_install.csv`. Query columns: the `by` attributes, then
-     `week` / `install`, then `records`, `installs`, and with a measure `measured`, `non_numeric`, `sum`,
-     `mean`, `min`, `max`;
+     `executed_by_install.csv`, `build_modules_by_install.csv`, `build_modules_names_by_status.csv`. Query
+     columns: the `by` attributes, then `week` / `install`, then `records`, `installs`, and with a measure
+     `measured`, `non_numeric`, `sum`, `mean`, `min`, `max`;
    - `manifest.txt`: a MOCK-data notice, what the `.raw.json` / `.json` / `.csv` files are, the UTC date, the kworkflow and kw_telemetry commits (`dirty` if
      the work tree has changes), the kworkflow branch, SEED, the number of installs per role, each request's
      parameters, and the list of files this run wrote.
